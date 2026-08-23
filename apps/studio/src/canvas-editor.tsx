@@ -16,7 +16,7 @@ import {
   type ResolvedPage,
   type ResolvedWidget
 } from "@steadymag/document-model";
-import { ViewerPage, viewerCss } from "@steadymag/renderer/viewer-page";
+import { ViewerPage, viewerPageCss } from "@steadymag/renderer/viewer-page";
 
 import {
   canvasPointFromClient,
@@ -258,7 +258,7 @@ export const CanvasEditor = ({
 
   return (
     <div className="canvas-editor-shell">
-      <style>{viewerCss}</style>
+      <style>{viewerPageCss(renderedPage)}</style>
       <div className="canvas-editor-viewport">
         <div
           className="canvas-editor-stage"

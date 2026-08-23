@@ -14,8 +14,12 @@
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
+    "@fontsource-variable/playfair-display": "^5.3.0",
+    "@fontsource-variable/space-grotesk": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
     "@sinclair/typebox": "^0.34.33",
     "@steadymag/document-model": "workspace:*",
+    "@steadymag/font-catalog": "workspace:*",
     "@steadymag/renderer": "workspace:*",
     "@steadymag/test-fixtures": "workspace:*",
     "argon2": "^0.41.1",

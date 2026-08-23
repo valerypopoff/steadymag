@@ -1,15 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  Canvas,
   EditableGeometryProperty,
+  Geometry,
   GeometryPatch,
   LayoutName,
   ProjectCommand,
   ProjectDocument,
+  ShapeWidget,
+  ShapeStylePatch,
+  TextWidget,
+  TextStylePatch,
   Widget
 } from "@steadymag/document-model";
 import { editableGeometryProperties } from "@steadymag/document-model/geometry";
 import { resolvePageUnchecked } from "@steadymag/document-model/resolve-page";
+import { fontCatalog, getFont } from "@steadymag/font-catalog";
 
 import { CanvasEditor } from "./canvas-editor.js";
 
@@ -37,6 +44,7 @@ interface ProjectSummary {
 }
 
 type SurfaceMode = "canvas" | "preview";
+type NewWidgetType = "text" | "rectangle" | "ellipse";
 
 class ApiError extends Error {
   public constructor(public readonly status: number, message: string) {
@@ -54,9 +62,13 @@ export const StudioApp = () => {
   const [widgetId, setWidgetId] = useState<string | null>(null);
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>("canvas");
   const [zoom, setZoom] = useState(0.75);
+  const [publicViewerOrigin, setPublicViewerOrigin] = useState("http://viewer.localhost");
   const [notice, setNotice] = useState("Checking local instance…");
   const [busy, setBusy] = useState(false);
   const writeInFlightRef = useRef(false);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingDraftWritesRef = useRef(0);
+  const projectRef = useRef<StudioProject | null>(null);
 
   const page = useMemo(
     () => project?.draftDocument.pages.find((candidate) => candidate.id === pageId) ?? project?.draftDocument.pages[0] ?? null,
@@ -85,6 +97,10 @@ export const StudioApp = () => {
     }
   }, [page, widgetId]);
 
+  useEffect(() => {
+    projectRef.current = project;
+  }, [project]);
+
   const initialise = async (): Promise<void> => {
     try {
       const status = await api<{ available: boolean }>("/api/bootstrap-available");
@@ -107,14 +123,18 @@ export const StudioApp = () => {
   };
 
   const loadStudio = async (): Promise<void> => {
-    const session = await api<{ identity: Identity }>("/api/session");
-    const list = await api<{ projects: ProjectSummary[] }>("/api/projects");
+    const [session, list, config] = await Promise.all([
+      api<{ identity: Identity }>("/api/session"),
+      api<{ projects: ProjectSummary[] }>("/api/projects"),
+      api<{ publicViewerOrigin: string }>("/api/config")
+    ]);
     const firstProject = list.projects[0];
     if (!firstProject) {
       throw new Error("The workspace has no project. Seed a project before opening Studio.");
     }
     const draft = await api<{ project: StudioProject }>(`/api/projects/${firstProject.id}/draft`);
     setIdentity(session.identity);
+    setPublicViewerOrigin(config.publicViewerOrigin);
     setProject(draft.project);
     setPageId(draft.project.draftDocument.pages[0]?.id ?? null);
     setWidgetId(draft.project.draftDocument.pages[0]?.widgets[0]?.id ?? null);
@@ -144,33 +164,47 @@ export const StudioApp = () => {
     }
   };
 
-  const save = async (command: ProjectCommand): Promise<boolean> => {
-    if (!project || writeInFlightRef.current) return false;
-    writeInFlightRef.current = true;
+  const save = (command: ProjectCommand): Promise<boolean> => {
+    if (!projectRef.current) return Promise.resolve(false);
+    pendingDraftWritesRef.current += 1;
     setBusy(true);
-    setNotice("Saving typed command…");
-    try {
-      const result = await api<{ project: StudioProject }>(`/api/projects/${project.id}/commands`, {
-        method: "POST",
-        body: JSON.stringify({ expectedVersion: project.draftVersion, commands: [command] })
-      });
-      setProject(result.project);
-      setNotice(result.project.draftVersion === project.draftVersion
-        ? "No geometry change to save."
-        : `Draft saved as version ${result.project.draftVersion}.`);
-      return true;
-    } catch (error) {
-      await recoverDraftAfterWriteFailure(error, "Draft changed elsewhere.");
-      return false;
-    } finally {
-      writeInFlightRef.current = false;
-      setBusy(false);
-    }
+
+    const execute = async (): Promise<boolean> => {
+      writeInFlightRef.current = true;
+      try {
+        const currentProject = projectRef.current;
+        if (!currentProject) return false;
+        setNotice("Saving typed command…");
+        const result = await api<{ project: StudioProject }>(`/api/projects/${currentProject.id}/commands`, {
+          method: "POST",
+          body: JSON.stringify({ expectedVersion: currentProject.draftVersion, commands: [command] })
+        });
+        projectRef.current = result.project;
+        setProject(result.project);
+        setNotice(result.project.draftVersion === currentProject.draftVersion
+          ? "No draft change to save."
+          : `Draft saved as version ${result.project.draftVersion}.`);
+        return true;
+      } catch (error) {
+        await recoverDraftAfterWriteFailure(error, "Draft changed elsewhere.");
+        return false;
+      } finally {
+        writeInFlightRef.current = false;
+        pendingDraftWritesRef.current -= 1;
+        if (pendingDraftWritesRef.current === 0) setBusy(false);
+      }
+    };
+
+    const queued = writeQueueRef.current.then(execute, execute);
+    writeQueueRef.current = queued.then(() => undefined, () => undefined);
+    return queued;
   };
 
   const reloadDraft = async (): Promise<void> => {
-    if (!project) return;
-    const result = await api<{ project: StudioProject }>(`/api/projects/${project.id}/draft`);
+    const currentProject = projectRef.current;
+    if (!currentProject) return;
+    const result = await api<{ project: StudioProject }>(`/api/projects/${currentProject.id}/draft`);
+    projectRef.current = result.project;
     setProject(result.project);
   };
 
@@ -185,7 +219,7 @@ export const StudioApp = () => {
   };
 
   const publish = async (): Promise<void> => {
-    if (!project || writeInFlightRef.current) return;
+    if (!project || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
     writeInFlightRef.current = true;
     setBusy(true);
     try {
@@ -210,6 +244,33 @@ export const StudioApp = () => {
     patch: GeometryPatch
   ): Promise<boolean> => {
     return save({ kind: "set-geometry", pageId: targetPageId, widgetId: targetWidgetId, layout: targetLayout, patch });
+  };
+
+  const createWidget = async (type: NewWidgetType): Promise<void> => {
+    if (!page || !resolvedPage || !project) return;
+    const widget = makeWidget({
+      type,
+      language: project.draftDocument.settings.language,
+      baseCanvas: page.canvas,
+      layoutCanvas: resolvedPage.canvas,
+      layout,
+      zIndex: Math.max(0, ...page.widgets.map((candidate) => candidate.geometry.zIndex)) + 1,
+      ordinal: page.widgets.filter((candidate) => candidate.type === (type === "text" ? "text" : "shape")).length
+    });
+    if (await save({ kind: "create-widget", pageId: page.id, widget })) {
+      setWidgetId(widget.id);
+      setNotice(`${widget.name} added to the ${layout} layout.`);
+    }
+  };
+
+  const saveTextStyle = (patch: Omit<TextStylePatch, "type">): void => {
+    if (!page || !widget || widget.type !== "text") return;
+    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "text", ...patch } });
+  };
+
+  const saveShapeStyle = (patch: Omit<ShapeStylePatch, "type">): void => {
+    if (!page || !widget || widget.type !== "shape") return;
+    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "shape", ...patch } });
   };
 
   const saveInspectorGeometry = (property: EditableGeometryProperty, value: number): void => {
@@ -241,7 +302,7 @@ export const StudioApp = () => {
         <div className="topbar-actions">
           <span className="draft-state">Draft v{project.draftVersion}</span>
           <button className="button button-primary" disabled={busy} onClick={() => void publish()}>Publish revision</button>
-          <a className="button button-quiet" href={`http://viewer.localhost/p/${project.slug}`} rel="noreferrer" target="_blank">Open Viewer</a>
+          <a className="button button-quiet" href={`${publicViewerOrigin}/p/${project.slug}`} rel="noreferrer" target="_blank">Open Viewer</a>
         </div>
       </header>
 
@@ -278,19 +339,15 @@ export const StudioApp = () => {
             <section className="property-group">
               <h2>{widget.name}</h2>
               {widget.type === "text" && (
-                <label>
-                  Text content
-                  <textarea
-                    defaultValue={widget.content.text}
-                    key={`${widget.id}-${project.draftVersion}`}
-                    onBlur={(event) => {
-                      if (event.currentTarget.value !== widget.content.text) {
-                        void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text: event.currentTarget.value });
-                      }
-                    }}
-                  />
-                </label>
+                <TextInspector
+                  busy={busy}
+                  draftVersion={project.draftVersion}
+                  onSaveText={(text) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text })}
+                  onSaveStyle={saveTextStyle}
+                  widget={widget}
+                />
               )}
+              {widget.type === "shape" && <ShapeInspector busy={busy} onSaveStyle={saveShapeStyle} widget={widget} />}
               <div className="geometry-grid">
                 {editableGeometryProperties.map((property) => (
                   <label key={property}>
@@ -318,11 +375,18 @@ export const StudioApp = () => {
               <button aria-pressed={surfaceMode === "preview"} className={surfaceMode === "preview" ? "is-active" : ""} onClick={() => setSurfaceMode("preview")} type="button">Preview</button>
             </div>
             {surfaceMode === "canvas" && (
-              <div aria-label="Canvas zoom" className="zoom-controls" role="group">
-                <button aria-label="Zoom out" disabled={zoom <= 0.4} onClick={() => setZoom((current) => Math.max(0.4, Number((current - 0.1).toFixed(1))))} type="button">−</button>
-                <span>{Math.round(zoom * 100)}%</span>
-                <button aria-label="Zoom in" disabled={zoom >= 1.2} onClick={() => setZoom((current) => Math.min(1.2, Number((current + 0.1).toFixed(1))))} type="button">+</button>
-              </div>
+              <>
+                <div aria-label="Add widget" className="add-widget-controls" role="group">
+                  <button disabled={busy} onClick={() => void createWidget("text")} type="button">Text</button>
+                  <button disabled={busy} onClick={() => void createWidget("rectangle")} type="button">Rectangle</button>
+                  <button disabled={busy} onClick={() => void createWidget("ellipse")} type="button">Ellipse</button>
+                </div>
+                <div aria-label="Canvas zoom" className="zoom-controls" role="group">
+                  <button aria-label="Zoom out" disabled={zoom <= 0.4} onClick={() => setZoom((current) => Math.max(0.4, Number((current - 0.1).toFixed(1))))} type="button">−</button>
+                  <span>{Math.round(zoom * 100)}%</span>
+                  <button aria-label="Zoom in" disabled={zoom >= 1.2} onClick={() => setZoom((current) => Math.min(1.2, Number((current + 0.1).toFixed(1))))} type="button">+</button>
+                </div>
+              </>
             )}
             <span className="canvas-layout-label">{layout} layout · {surfaceMode === "canvas" ? "Direct edit" : "Read-only Viewer"}</span>
           </header>
@@ -347,6 +411,216 @@ export const StudioApp = () => {
     </main>
   );
 };
+
+const TextInspector = ({
+  busy,
+  draftVersion,
+  onSaveText,
+  onSaveStyle,
+  widget
+}: {
+  busy: boolean;
+  draftVersion: number;
+  onSaveText: (text: string) => void;
+  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
+  widget: TextWidget;
+}) => {
+  const selectedFont = getFont(widget.style.fontId);
+  const currentWeight = typeof widget.style.fontWeight === "number" ? widget.style.fontWeight : 400;
+  const fontWeights = selectedFont?.weights ?? [currentWeight];
+
+  return <>
+    <label>
+      Text content
+      <textarea
+        defaultValue={widget.content.text}
+        disabled={busy}
+        key={`${widget.id}-${draftVersion}`}
+        onBlur={(event) => {
+          if (event.currentTarget.value !== widget.content.text) onSaveText(event.currentTarget.value);
+        }}
+      />
+    </label>
+    <div className="style-grid">
+      <label>
+        Semantic tag
+        <select disabled={busy} onChange={(event) => onSaveStyle({ tag: event.target.value as TextWidget["content"]["tag"] })} value={widget.content.tag}>
+          <option value="h1">Heading 1</option>
+          <option value="h2">Heading 2</option>
+          <option value="p">Paragraph</option>
+        </select>
+      </label>
+      <label>
+        Font family
+        <select
+          disabled={busy}
+          onChange={(event) => {
+            const font = getFont(event.target.value);
+            if (!font) return;
+            const nextWeight = font.weights.some((weight) => weight === currentWeight) ? currentWeight : font.weights[0]!;
+            onSaveStyle({ fontId: font.id, fontWeight: nextWeight });
+          }}
+          value={widget.style.fontId ?? ""}
+        >
+          <option disabled value="">Legacy fallback</option>
+          {fontCatalog.map((font) => <option key={font.id} value={font.id}>{font.family}</option>)}
+        </select>
+      </label>
+      <label>
+        Font weight
+        <select
+          disabled={busy || !selectedFont}
+          onChange={(event) => onSaveStyle({ fontWeight: Number(event.target.value) })}
+          value={currentWeight}
+        >
+          {fontWeights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+        </select>
+      </label>
+      <label>
+        Text color
+        <input disabled={busy} onChange={(event) => onSaveStyle({ color: event.target.value })} type="color" value={widget.style.color} />
+      </label>
+      <label>
+        Font size
+        <input defaultValue={widget.style.fontSize} disabled={busy} key={`${widget.id}-font-size-${draftVersion}`} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.fontSize, (value) => onSaveStyle({ fontSize: value }))} step="any" type="number" />
+      </label>
+      <label>
+        Line height
+        <input defaultValue={widget.style.lineHeight} disabled={busy} key={`${widget.id}-line-height-${draftVersion}`} min={0.5} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.lineHeight, (value) => onSaveStyle({ lineHeight: value }))} step="any" type="number" />
+      </label>
+      <label>
+        Letter spacing
+        <input defaultValue={widget.style.letterSpacing} disabled={busy} key={`${widget.id}-letter-spacing-${draftVersion}`} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.letterSpacing, (value) => onSaveStyle({ letterSpacing: value }))} step="any" type="number" />
+      </label>
+      <label>
+        Text align
+        <select disabled={busy} onChange={(event) => onSaveStyle({ textAlign: event.target.value as NonNullable<TextWidget["style"]["textAlign"]> })} value={widget.style.textAlign ?? "left"}>
+          <option value="left">Left</option>
+          <option value="center">Center</option>
+          <option value="right">Right</option>
+          <option value="justify">Justify</option>
+        </select>
+      </label>
+    </div>
+  </>;
+};
+
+const ShapeInspector = ({
+  busy,
+  onSaveStyle,
+  widget
+}: {
+  busy: boolean;
+  onSaveStyle: (patch: Omit<ShapeStylePatch, "type">) => void;
+  widget: ShapeWidget;
+}) => <div className="style-grid">
+  <label>
+    Shape type
+    <select disabled={busy} onChange={(event) => onSaveStyle({ shape: event.target.value as ShapeWidget["content"]["shape"] })} value={widget.content.shape}>
+      <option value="rectangle">Rectangle</option>
+      <option value="ellipse">Ellipse</option>
+    </select>
+  </label>
+  <label>
+    Fill
+    <input disabled={busy} onChange={(event) => onSaveStyle({ fill: event.target.value })} type="color" value={widget.style.fill} />
+  </label>
+  <label>
+    Corner radius
+    <input defaultValue={widget.style.borderRadius} disabled={busy} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.borderRadius, (value) => onSaveStyle({ borderRadius: value }))} step="any" type="number" />
+  </label>
+</div>;
+
+const saveFiniteStyle = (
+  rawValue: string,
+  currentValue: number,
+  save: (value: number) => void
+): void => {
+  const value = Number(rawValue);
+  if (Number.isFinite(value) && value !== currentValue) save(value);
+};
+
+const makeWidget = ({
+  type,
+  language,
+  baseCanvas,
+  layoutCanvas,
+  layout,
+  zIndex,
+  ordinal
+}: {
+  type: NewWidgetType;
+  language: string;
+  baseCanvas: Canvas;
+  layoutCanvas: Canvas;
+  layout: LayoutName;
+  zIndex: number;
+  ordinal: number;
+}): Widget => {
+  const baseGeometry = centredGeometry(baseCanvas, type, zIndex, ordinal);
+  const layoutGeometry = centredGeometry(layoutCanvas, type, zIndex, ordinal);
+  const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
+  const id = `${type}-${crypto.randomUUID()}`;
+
+  if (type === "text") {
+    const font = fontCatalog[0];
+    return {
+      id,
+      name: `Text ${ordinal + 1}`,
+      type: "text",
+      geometry: baseGeometry,
+      visible: true,
+      layoutOverrides,
+      content: { text: "New headline", tag: "h1", language },
+      style: {
+        color: "#20212c",
+        fontFamily: `${font.family}, ${font.fallback}`,
+        fontId: font.id,
+        fontSize: 72,
+        lineHeight: 0.95,
+        letterSpacing: -2,
+        fontWeight: 400,
+        textAlign: "left"
+      }
+    };
+  }
+
+  return {
+    id,
+    name: `${type === "rectangle" ? "Rectangle" : "Ellipse"} ${ordinal + 1}`,
+    type: "shape",
+    geometry: baseGeometry,
+    visible: true,
+    layoutOverrides,
+    content: { shape: type === "rectangle" ? "rectangle" : "ellipse" },
+    style: { fill: type === "rectangle" ? "#5e4fc4" : "#f8b864", borderRadius: type === "rectangle" ? 24 : 999 }
+  };
+};
+
+const centredGeometry = (canvas: Canvas, type: NewWidgetType, zIndex: number, ordinal: number): Geometry => {
+  const cascade = (ordinal % 5) * 24;
+  const width = type === "text" ? Math.min(520, canvas.width - 48) : Math.min(260, canvas.width - 48);
+  const height = type === "text" ? Math.min(160, canvas.minHeight - 48) : Math.min(260, canvas.minHeight - 48);
+  return {
+    x: Math.round((canvas.width - width) / 2 + cascade),
+    y: Math.round((canvas.minHeight - height) / 2 + cascade),
+    width,
+    height,
+    rotation: 0,
+    zIndex,
+    opacity: 1
+  };
+};
+
+const sparseGeometry = (base: Geometry, layout: Geometry): Partial<Geometry> => ({
+  ...(base.x === layout.x ? {} : { x: layout.x }),
+  ...(base.y === layout.y ? {} : { y: layout.y }),
+  ...(base.width === layout.width ? {} : { width: layout.width }),
+  ...(base.height === layout.height ? {} : { height: layout.height }),
+  ...(base.rotation === layout.rotation ? {} : { rotation: layout.rotation }),
+  ...(base.zIndex === layout.zIndex ? {} : { zIndex: layout.zIndex }),
+  ...(base.opacity === layout.opacity ? {} : { opacity: layout.opacity })
+});
 
 const AuthScreen = ({
   bootstrap,

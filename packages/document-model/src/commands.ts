@@ -1,4 +1,6 @@
-import type { Geometry, LayoutName, ProjectDocument, Widget } from "./types.js";
+import { getFont, type FontId } from "@steadymag/font-catalog";
+
+import type { Geometry, LayoutName, ProjectDocument, ShapeWidget, TextWidget, Widget } from "./types.js";
 import { normalizeRotation, type GeometryPatch } from "./geometry.js";
 import { DocumentValidationError, validateProjectDocument } from "./resolve.js";
 
@@ -15,6 +17,38 @@ export interface SetTextCommand {
   text: string;
 }
 
+export interface CreateWidgetCommand {
+  kind: "create-widget";
+  pageId: string;
+  widget: Widget;
+}
+
+export interface TextStylePatch {
+  type: "text";
+  fontId?: FontId;
+  fontWeight?: number;
+  fontSize?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  color?: string;
+  textAlign?: "left" | "center" | "right" | "justify";
+  tag?: TextWidget["content"]["tag"];
+}
+
+export interface ShapeStylePatch {
+  type: "shape";
+  fill?: string;
+  borderRadius?: number;
+  shape?: ShapeWidget["content"]["shape"];
+}
+
+export interface SetWidgetStyleCommand {
+  kind: "set-widget-style";
+  pageId: string;
+  widgetId: string;
+  patch: TextStylePatch | ShapeStylePatch;
+}
+
 export interface SetGeometryCommand {
   kind: "set-geometry";
   pageId: string;
@@ -23,13 +57,14 @@ export interface SetGeometryCommand {
   patch: GeometryPatch;
 }
 
-export type ProjectCommand = SetTextCommand | SetGeometryCommand;
+export type ProjectCommand = CreateWidgetCommand | SetTextCommand | SetWidgetStyleCommand | SetGeometryCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
   commands: readonly ProjectCommand[]
 ): ProjectDocument => {
   validateProjectDocument(source);
+  validateFontReferences(source);
   const document = structuredClone(source);
 
   for (const command of commands) {
@@ -37,6 +72,16 @@ export const applyCommands = (
     if (!page) {
       throw new DocumentValidationError(`Unknown page id: ${command.pageId}`);
     }
+    if (command.kind === "create-widget") {
+      if (page.widgets.some((candidate) => candidate.id === command.widget.id)) {
+        throw new DocumentValidationError(`Duplicate widget id on page ${page.id}: ${command.widget.id}`);
+      }
+      const widget = structuredClone(command.widget);
+      validateCreatedWidget(widget);
+      page.widgets.push(widget);
+      continue;
+    }
+
     const widget = page.widgets.find((candidate) => candidate.id === command.widgetId);
     if (!widget) {
       throw new DocumentValidationError(`Unknown widget id: ${command.widgetId}`);
@@ -50,11 +95,138 @@ export const applyCommands = (
       continue;
     }
 
+    if (command.kind === "set-widget-style") {
+      applyStyleCommand(widget, command);
+      continue;
+    }
+
     applyGeometryCommand(widget, command);
   }
 
   validateProjectDocument(document);
   return document;
+};
+
+const applyStyleCommand = (widget: Widget, command: SetWidgetStyleCommand): void => {
+  if (command.patch.type === "text") {
+    if (widget.type !== "text") {
+      throw new DocumentValidationError("Only Text widgets accept text style commands");
+    }
+    applyTextStylePatch(widget, command.patch);
+    return;
+  }
+
+  if (widget.type !== "shape") {
+    throw new DocumentValidationError("Only Shape widgets accept shape style commands");
+  }
+  applyShapeStylePatch(widget, command.patch);
+};
+
+const applyTextStylePatch = (widget: TextWidget, patch: TextStylePatch): void => {
+  if (!hasTextStyleChange(patch)) {
+    throw new DocumentValidationError("Text style commands require at least one style field");
+  }
+  if (patch.fontId !== undefined) {
+    const font = getFont(patch.fontId);
+    if (!font) {
+      throw new DocumentValidationError(`Unknown local font id: ${patch.fontId}`);
+    }
+    widget.style.fontId = font.id;
+    widget.style.fontFamily = `${font.family}, ${font.fallback}`;
+  }
+
+  const activeFont = getFont(patch.fontId ?? widget.style.fontId);
+  const fontWeight = patch.fontWeight ?? widget.style.fontWeight;
+  if (activeFont && (typeof fontWeight !== "number" || !activeFont.weights.some((weight) => weight === fontWeight))) {
+    throw new DocumentValidationError(`Font ${activeFont.id} does not support weight ${String(fontWeight)}`);
+  }
+  if (patch.fontWeight !== undefined) widget.style.fontWeight = patch.fontWeight;
+  if (patch.fontSize !== undefined) {
+    assertFiniteAtLeast("Text font size", patch.fontSize, 1);
+    widget.style.fontSize = patch.fontSize;
+  }
+  if (patch.lineHeight !== undefined) {
+    assertFiniteAtLeast("Text line height", patch.lineHeight, 0.5);
+    widget.style.lineHeight = patch.lineHeight;
+  }
+  if (patch.letterSpacing !== undefined) {
+    assertFinite("Text letter spacing", patch.letterSpacing);
+    widget.style.letterSpacing = patch.letterSpacing;
+  }
+  if (patch.color !== undefined) {
+    assertHexColor("Text color", patch.color);
+    widget.style.color = patch.color;
+  }
+  if (patch.textAlign !== undefined) widget.style.textAlign = patch.textAlign;
+  if (patch.tag !== undefined) widget.content.tag = patch.tag;
+};
+
+const applyShapeStylePatch = (widget: ShapeWidget, patch: ShapeStylePatch): void => {
+  if (patch.fill === undefined && patch.borderRadius === undefined && patch.shape === undefined) {
+    throw new DocumentValidationError("Shape style commands require at least one style field");
+  }
+  if (patch.fill !== undefined) {
+    assertHexColor("Shape fill", patch.fill);
+    widget.style.fill = patch.fill;
+  }
+  if (patch.borderRadius !== undefined) {
+    assertFiniteAtLeast("Shape border radius", patch.borderRadius, 0);
+    widget.style.borderRadius = patch.borderRadius;
+  }
+  if (patch.shape !== undefined) widget.content.shape = patch.shape;
+};
+
+const hasTextStyleChange = (patch: TextStylePatch): boolean =>
+  patch.fontId !== undefined || patch.fontWeight !== undefined || patch.fontSize !== undefined ||
+  patch.lineHeight !== undefined || patch.letterSpacing !== undefined || patch.color !== undefined ||
+  patch.textAlign !== undefined || patch.tag !== undefined;
+
+const validateFontReferences = (document: ProjectDocument): void => {
+  for (const page of document.pages) {
+    for (const widget of page.widgets) validateWidgetFontReference(widget);
+  }
+};
+
+const validateWidgetFontReference = (widget: Widget): void => {
+  if (widget.type !== "text" || widget.style.fontId === undefined) return;
+  const font = getFont(widget.style.fontId);
+  if (!font) throw new DocumentValidationError(`Unknown local font id: ${widget.style.fontId}`);
+  if (typeof widget.style.fontWeight !== "number" || !font.weights.some((weight) => weight === widget.style.fontWeight)) {
+    throw new DocumentValidationError(`Font ${font.id} does not support weight ${String(widget.style.fontWeight)}`);
+  }
+};
+
+const validateCreatedWidget = (widget: Widget): void => {
+  if (widget.type === "text") {
+    if (widget.style.fontId === undefined) {
+      throw new DocumentValidationError("New Text widgets require a local font id");
+    }
+    validateWidgetFontReference(widget);
+    const font = getFont(widget.style.fontId)!;
+    widget.style.fontFamily = `${font.family}, ${font.fallback}`;
+    assertHexColor("Text color", widget.style.color);
+    return;
+  }
+  if (widget.type === "shape") {
+    assertHexColor("Shape fill", widget.style.fill);
+  }
+};
+
+const hexColorPattern = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+
+const assertHexColor = (label: string, value: string): void => {
+  if (!hexColorPattern.test(value)) {
+    throw new DocumentValidationError(`${label} must be a hexadecimal colour`);
+  }
+};
+
+const assertFinite = (label: string, value: number): void => {
+  if (!Number.isFinite(value)) throw new DocumentValidationError(`${label} must be a finite number`);
+};
+
+const assertFiniteAtLeast = (label: string, value: number, minimum: number): void => {
+  assertFinite(label, value);
+  if (value < minimum) throw new DocumentValidationError(`${label} must be at least ${minimum}`);
 };
 
 const applyGeometryCommand = (widget: Widget, command: SetGeometryCommand): void => {

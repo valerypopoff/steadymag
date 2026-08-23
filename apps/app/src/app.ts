@@ -1,8 +1,14 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+
 import cookie from "@fastify/cookie";
 import { Type } from "@sinclair/typebox";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
-import { DocumentValidationError, type LayoutName, type ProjectCommand } from "@steadymag/document-model";
+import { DocumentValidationError, type LayoutName, type ProjectCommand, WidgetSchema } from "@steadymag/document-model";
+import { fontCatalog } from "@steadymag/font-catalog";
 import { renderViewerDocument } from "@steadymag/renderer";
 
 import {
@@ -18,6 +24,7 @@ import {
 } from "./services/project-service.js";
 
 const SESSION_COOKIE = "steadymag_session";
+const require = createRequire(import.meta.url);
 
 const BootstrapBody = Type.Object({
   email: Type.String(),
@@ -38,6 +45,38 @@ const SetTextCommandBody = Type.Object({
   widgetId: Type.String({ minLength: 1 }),
   text: Type.String()
 });
+const CreateWidgetCommandBody = Type.Object({
+  kind: Type.Literal("create-widget"),
+  pageId: Type.String({ minLength: 1 }),
+  widget: WidgetSchema
+});
+const TextStylePatchBody = Type.Intersect([
+  Type.Object({ type: Type.Literal("text") }),
+  Type.Partial(Type.Object({
+    fontId: Type.String({ minLength: 1 }),
+    fontWeight: Type.Integer({ minimum: 100, maximum: 900 }),
+    fontSize: Type.Number({ minimum: 1 }),
+    lineHeight: Type.Number({ minimum: 0.5 }),
+    letterSpacing: Type.Number(),
+    color: Type.String({ minLength: 1 }),
+    textAlign: Type.Union([Type.Literal("left"), Type.Literal("center"), Type.Literal("right"), Type.Literal("justify")]),
+    tag: Type.Union([Type.Literal("h1"), Type.Literal("h2"), Type.Literal("p")])
+  }))
+]);
+const ShapeStylePatchBody = Type.Intersect([
+  Type.Object({ type: Type.Literal("shape") }),
+  Type.Partial(Type.Object({
+    fill: Type.String({ minLength: 1 }),
+    borderRadius: Type.Number({ minimum: 0 }),
+    shape: Type.Union([Type.Literal("rectangle"), Type.Literal("ellipse")])
+  }))
+]);
+const SetWidgetStyleCommandBody = Type.Object({
+  kind: Type.Literal("set-widget-style"),
+  pageId: Type.String({ minLength: 1 }),
+  widgetId: Type.String({ minLength: 1 }),
+  patch: Type.Union([TextStylePatchBody, ShapeStylePatchBody])
+});
 const SetGeometryCommandBody = Type.Object({
   kind: Type.Literal("set-geometry"),
   pageId: Type.String({ minLength: 1 }),
@@ -47,7 +86,12 @@ const SetGeometryCommandBody = Type.Object({
 });
 const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
-  commands: Type.Array(Type.Union([SetTextCommandBody, SetGeometryCommandBody]), { minItems: 1 })
+  commands: Type.Array(Type.Union([
+    CreateWidgetCommandBody,
+    SetTextCommandBody,
+    SetWidgetStyleCommandBody,
+    SetGeometryCommandBody
+  ]), { minItems: 1 })
 });
 const PublishBody = Type.Object({ expectedVersion: Type.Integer({ minimum: 0 }) });
 
@@ -61,6 +105,8 @@ export interface AppDependencies {
 
 export const createApp = async (dependencies: AppDependencies): Promise<FastifyInstance> => {
   const app = Fastify({ logger: true, trustProxy: true });
+  const fontAssets = await resolveFontAssets();
+  const publicViewerOrigin = dependencies.publicViewerOrigin.replace(/\/+$/, "");
   await app.register(cookie, { secret: dependencies.sessionSecret });
 
   const getSession = async (request: FastifyRequest): Promise<SessionIdentity> => {
@@ -92,7 +138,30 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
 
   app.get("/health", async () => ({ status: "ok" }));
 
+  app.get("/fonts/:fontId.woff2", async (request, reply) => {
+    const { fontId } = request.params as { fontId: string };
+    const asset = fontAssets.get(fontId);
+    if (!asset) return reply.code(404).send({ error: "Unknown local font" });
+    reply.header("cache-control", "public, max-age=31536000, immutable");
+    return reply.type("font/woff2").send(createReadStream(asset.path));
+  });
+
+  app.get("/fonts/:fontId/license", async (request, reply) => {
+    const { fontId } = request.params as { fontId: string };
+    const asset = fontAssets.get(fontId);
+    if (!asset) return reply.code(404).send({ error: "Unknown local font" });
+    return {
+      id: asset.font.id,
+      family: asset.font.family,
+      provider: asset.font.provider,
+      license: asset.font.license,
+      licenseUrl: asset.font.licenseUrl,
+      sha256: asset.font.sha256
+    };
+  });
+
   app.get("/api/bootstrap-available", async () => ({ available: await dependencies.auth.canBootstrap() }));
+  app.get("/api/config", async () => ({ publicViewerOrigin }));
 
   app.post("/api/bootstrap", { schema: { body: BootstrapBody } }, async (request, reply) => {
     const body = request.body as { email: string; password: string; workspaceName: string };
@@ -174,7 +243,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page,
-      canonicalUrl: `http://studio.localhost/api/preview/${projectId}/${pageSlug}`,
+      canonicalUrl: `${requestOrigin(request)}/api/preview/${projectId}/${pageSlug}`,
       language: project.draftDocument.settings.language,
       preview: true
     }));
@@ -189,7 +258,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page: published.page,
-      canonicalUrl: `${dependencies.publicViewerOrigin}/p/${projectSlug}`,
+      canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}`,
       language: published.revision.document.settings.language
     }));
   });
@@ -203,7 +272,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page: published.page,
-      canonicalUrl: `${dependencies.publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
+      canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
       language: published.revision.document.settings.language
     }));
   });
@@ -244,8 +313,22 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
 
 const normalizeLayout = (value: string | undefined): LayoutName => value === "mobile" ? "mobile" : "desktop";
 
+const requestOrigin = (request: FastifyRequest): string => `${request.protocol}://${request.headers.host ?? "localhost"}`;
+
 const hasRequestValidation = (error: unknown): error is { validation: unknown } =>
   typeof error === "object" && error !== null && "validation" in error && Boolean(error.validation);
+
+const resolveFontAssets = async (): Promise<Map<string, { font: (typeof fontCatalog)[number]; path: string }>> => {
+  const assets = await Promise.all(fontCatalog.map(async (font) => {
+    const path = require.resolve(font.packageAsset);
+    const sha256 = createHash("sha256").update(await readFile(path)).digest("hex");
+    if (sha256 !== font.sha256) {
+      throw new Error(`Font asset integrity check failed for ${font.id}`);
+    }
+    return [font.id, { font, path }] as const;
+  }));
+  return new Map(assets);
+};
 
 const fixtureAuroraSvg = (): string => `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 900" role="img" aria-label="Abstract violet aurora">

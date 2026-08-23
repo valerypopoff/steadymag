@@ -36,14 +36,15 @@ textarea { min-height: 100px; resize: vertical; }
 .widget-row small { color: #737385; }
 .property-group h2 { margin: 0 0 12px; font-size: 16px; font-weight: 700; }
 .geometry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
 .no-selection { color: #5d5d6e; font-size: 13px; line-height: 1.5; }
 .notice { margin: auto 0 0; border-top: 1px solid #dfdcd3; padding-top: 14px; color: #5d5d6e; font-size: 12px; line-height: 1.45; }
 
 .canvas-column { min-width: 0; display: flex; flex-direction: column; background: #dcd9d0; }
 .canvas-toolbar { min-height: 54px; display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid #bebbb2; background: #e9e6df; }
-.surface-switch, .zoom-controls { display: inline-flex; align-items: center; border: 1px solid #c2beb5; border-radius: 6px; background: #f8f7f2; overflow: hidden; }
-.surface-switch button, .zoom-controls button { min-width: 32px; border: 0; border-right: 1px solid #d2cec5; background: transparent; color: #4a4a5a; padding: 7px 10px; font-size: 12px; font-weight: 700; }
-.surface-switch button:last-child, .zoom-controls button:last-child { border-right: 0; }
+.surface-switch, .zoom-controls, .add-widget-controls { display: inline-flex; align-items: center; border: 1px solid #c2beb5; border-radius: 6px; background: #f8f7f2; overflow: hidden; }
+.surface-switch button, .zoom-controls button, .add-widget-controls button { min-width: 32px; border: 0; border-right: 1px solid #d2cec5; background: transparent; color: #4a4a5a; padding: 7px 10px; font-size: 12px; font-weight: 700; }
+.surface-switch button:last-child, .zoom-controls button:last-child, .add-widget-controls button:last-child { border-right: 0; }
 .surface-switch button.is-active { background: #29283a; color: #fff; }
 .zoom-controls span { min-width: 48px; color: #5e5d69; font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .canvas-layout-label { margin-left: auto; color: #676675; font-size: 12px; text-transform: capitalize; }

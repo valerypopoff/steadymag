@@ -1,0 +1,7 @@
+# Optional isolated stack for browser proof. Combine with compose.yaml under a
+# distinct project name so its disposable PostgreSQL volume never affects a
+# developer's normal local instance.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:8081:80"

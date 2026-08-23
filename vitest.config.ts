@@ -9,6 +9,7 @@ export default defineConfig({
       "@steadymag/document-model/geometry": workspaceSource("./packages/document-model/src/geometry.ts"),
       "@steadymag/document-model/resolve-page": workspaceSource("./packages/document-model/src/resolve-page.ts"),
       "@steadymag/document-model": workspaceSource("./packages/document-model/src/index.ts"),
+      "@steadymag/font-catalog": workspaceSource("./packages/font-catalog/src/index.ts"),
       "@steadymag/renderer/viewer-page": workspaceSource("./packages/renderer/src/viewer-page.tsx"),
       "@steadymag/renderer": workspaceSource("./packages/renderer/src/index.ts"),
       "@steadymag/test-fixtures": workspaceSource("./packages/test-fixtures/src/index.ts")

@@ -151,6 +151,25 @@ describe("ProjectService", () => {
 
     expect(saved.draftVersion).toBe(0);
   });
+
+  it("does not create a new draft version for a no-op visual style command", async () => {
+    const service = new ProjectService(new InMemoryProjectRepository());
+    const project = await service.createSeededProject("workspace-1");
+
+    const saved = await service.saveCommands({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      expectedVersion: 0,
+      commands: [{
+        kind: "set-widget-style",
+        pageId: "page-index",
+        widgetId: "home-title",
+        patch: { type: "text", fontWeight: 400, fontSize: 132 }
+      }]
+    });
+
+    expect(saved.draftVersion).toBe(0);
+  });
 });
 
 const clone = <Value>(value: Value): Value => structuredClone(value);

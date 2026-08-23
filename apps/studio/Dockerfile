@@ -4,10 +4,12 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/studio/package.json apps/studio/package.json
 COPY packages/document-model/package.json packages/document-model/package.json
+COPY packages/font-catalog/package.json packages/font-catalog/package.json
 COPY packages/renderer/package.json packages/renderer/package.json
 RUN pnpm install --frozen-lockfile
 COPY apps/studio apps/studio
 COPY packages/document-model packages/document-model
+COPY packages/font-catalog packages/font-catalog
 COPY packages/renderer packages/renderer
 RUN pnpm --filter @steadymag/studio... build
 

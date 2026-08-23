@@ -51,6 +51,7 @@ export const createFieldNotesDocument = (): ProjectDocument => ({
           style: {
             color: "#20212c",
             fontFamily: "Georgia, serif",
+            fontId: "playfair-display",
             fontSize: 132,
             lineHeight: 0.9,
             letterSpacing: -6,
@@ -68,6 +69,7 @@ export const createFieldNotesDocument = (): ProjectDocument => ({
           style: {
             color: "#2d2c37",
             fontFamily: "Arial, sans-serif",
+            fontId: "space-grotesk",
             fontSize: 20,
             lineHeight: 1.35,
             letterSpacing: -0.2,
@@ -98,6 +100,7 @@ export const createFieldNotesDocument = (): ProjectDocument => ({
           style: {
             color: "#f0eee7",
             fontFamily: "Georgia, serif",
+            fontId: "playfair-display",
             fontSize: 112,
             lineHeight: 0.92,
             letterSpacing: -5,

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactElement } from "react";
 
 import type { ResolvedPage, ResolvedWidget } from "@steadymag/document-model";
+import { fontFaceCss, getFont } from "@steadymag/font-catalog";
 
 export interface ViewerPageProps {
   page: ResolvedPage;
@@ -17,9 +18,14 @@ export const viewerCss = `
   .sm-picture img { width: 100%; height: 100%; object-fit: var(--sm-object-fit); }
 `;
 
-export const viewerDocumentCss = `
+export const viewerPageCss = (page: ResolvedPage): string => `${fontFaceCss(
+  page.widgets.flatMap((widget) => widget.type === "text" && widget.style.fontId ? [widget.style.fontId] : [])
+)}
+${viewerCss}`;
+
+export const viewerDocumentCss = (page: ResolvedPage): string => `
   html, body { min-height: 100%; margin: 0; }
-  ${viewerCss}
+  ${viewerPageCss(page)}
 `;
 
 export const ViewerPage = ({ page, className }: ViewerPageProps): ReactElement => {
@@ -51,6 +57,7 @@ const Widget = ({ widget }: { widget: ResolvedWidget }): ReactElement => {
 
   if (widget.type === "text") {
     const Tag = widget.content.tag;
+    const font = getFont(widget.style.fontId);
     return (
       <Tag
         className="sm-widget sm-text"
@@ -59,11 +66,12 @@ const Widget = ({ widget }: { widget: ResolvedWidget }): ReactElement => {
         style={{
           ...style,
           color: widget.style.color,
-          fontFamily: widget.style.fontFamily,
+          fontFamily: font ? `"${font.cssFamily}", ${font.fallback}` : widget.style.fontFamily,
           fontSize: `${widget.style.fontSize}px`,
           fontWeight: widget.style.fontWeight,
           lineHeight: widget.style.lineHeight,
-          letterSpacing: `${widget.style.letterSpacing}px`
+          letterSpacing: `${widget.style.letterSpacing}px`,
+          textAlign: widget.style.textAlign ?? "left"
         }}
       >
         {widget.content.text}

@@ -16,9 +16,9 @@ export const GeometrySchema = Type.Object({
   y: Type.Number(),
   width: Type.Number({ minimum: 1 }),
   height: Type.Number({ minimum: 1 }),
-  rotation: Type.Number({ default: 0 }),
-  zIndex: Type.Integer({ default: 0 }),
-  opacity: Type.Number({ minimum: 0, maximum: 1, default: 1 })
+  rotation: Type.Number(),
+  zIndex: Type.Integer(),
+  opacity: Type.Number({ minimum: 0, maximum: 1 })
 });
 export type Geometry = Static<typeof GeometrySchema>;
 
@@ -40,7 +40,7 @@ const BaseWidgetSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   name: Type.String({ minLength: 1 }),
   geometry: GeometrySchema,
-  visible: Type.Boolean({ default: true }),
+  visible: Type.Boolean(),
   layoutOverrides: LayoutOverridesSchema
 });
 
@@ -56,10 +56,19 @@ export const TextWidgetSchema = Type.Intersect([
     style: Type.Object({
       color: Type.String(),
       fontFamily: Type.String(),
+      fontId: Type.Optional(Type.String({ minLength: 1 })),
       fontSize: Type.Number({ minimum: 1 }),
       lineHeight: Type.Number({ minimum: 0.5 }),
       letterSpacing: Type.Number(),
-      fontWeight: Type.Union([Type.String(), Type.Number()])
+      // Keep numeric incoming values numeric when this schema is reused by Fastify/Ajv.
+      // The string branch remains only for legacy documents without a catalogue font ID.
+      fontWeight: Type.Union([Type.Number(), Type.String()]),
+      textAlign: Type.Optional(Type.Union([
+        Type.Literal("left"),
+        Type.Literal("center"),
+        Type.Literal("right"),
+        Type.Literal("justify")
+      ]))
     })
   })
 ]);

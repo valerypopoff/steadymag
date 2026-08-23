@@ -72,6 +72,119 @@ describe("project document resolution", () => {
     expect(mobile?.geometry.rotation).toBe(18);
   });
 
+  it("creates authorable widgets and applies their typed visual styles", () => {
+    const document = createDocument();
+    const title = structuredClone(document.pages[0]!.widgets.find((widget) => widget.id === "home-title")!);
+    if (title.type !== "text") throw new Error("Fixture title must be text");
+    title.id = "home-new-title";
+    title.name = "New title";
+    title.content.text = "A new composition";
+    title.geometry.zIndex = 5;
+    title.style.fontId = "playfair-display";
+    title.style.fontFamily = "ignored by the catalogue";
+
+    const result = applyCommands(document, [
+      { kind: "create-widget", pageId: "page-index", widget: title },
+      {
+        kind: "set-widget-style",
+        pageId: "page-index",
+        widgetId: "home-new-title",
+        patch: {
+          type: "text",
+          fontId: "space-grotesk",
+          fontWeight: 700,
+          fontSize: 44,
+          lineHeight: 1.1,
+          letterSpacing: -1,
+          color: "#4f35ae",
+          textAlign: "center",
+          tag: "h2"
+        }
+      },
+      {
+        kind: "set-widget-style",
+        pageId: "page-index",
+        widgetId: "home-field",
+        patch: { type: "shape", fill: "#f8b864", borderRadius: 18, shape: "ellipse" }
+      }
+    ]);
+
+    const text = result.pages[0]!.widgets.find((widget) => widget.id === "home-new-title");
+    const shape = result.pages[0]!.widgets.find((widget) => widget.id === "home-field");
+    expect(text).toMatchObject({
+      type: "text",
+      content: { text: "A new composition", tag: "h2" },
+      style: {
+        fontId: "space-grotesk",
+        fontFamily: "Space Grotesk, Arial, sans-serif",
+        fontWeight: 700,
+        fontSize: 44,
+        textAlign: "center"
+      }
+    });
+    expect(shape).toMatchObject({
+      type: "shape",
+      content: { shape: "ellipse" },
+      style: { fill: "#f8b864", borderRadius: 18 }
+    });
+  });
+
+  it("rejects duplicate widget creation and unsupported local typography", () => {
+    const document = createDocument();
+    const duplicate = structuredClone(document.pages[0]!.widgets[0]!);
+
+    expect(() => applyCommands(document, [
+      { kind: "create-widget", pageId: "page-index", widget: duplicate }
+    ])).toThrow(new DocumentValidationError("Duplicate widget id on page page-index: home-field"));
+    expect(() => applyCommands(document, [{
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-title",
+      patch: { type: "text", fontId: "not-installed" as never }
+    }])).toThrow(new DocumentValidationError("Unknown local font id: not-installed"));
+    expect(() => applyCommands(document, [{
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-title",
+      patch: { type: "text", fontId: "ibm-plex-mono", fontWeight: 700 }
+    }])).toThrow(new DocumentValidationError("Font ibm-plex-mono does not support weight 700"));
+  });
+
+  it("canonicalizes created local fonts and rejects raw CSS-like colours", () => {
+    const document = createDocument();
+    const text = structuredClone(document.pages[0]!.widgets.find((widget) => widget.id === "home-title")!);
+    if (text.type !== "text") throw new Error("Fixture title must be text");
+    const legacyText = structuredClone(text);
+    legacyText.id = "legacy-font-text";
+    expect(() => applyCommands(document, [{ kind: "create-widget", pageId: "page-index", widget: legacyText }])).toThrow(
+      new DocumentValidationError("New Text widgets require a local font id")
+    );
+
+    text.id = "canonical-local-font";
+    text.name = "Canonical local font";
+    text.style.fontId = "playfair-display";
+    text.style.fontFamily = "not trusted from the client";
+
+    const result = applyCommands(document, [{ kind: "create-widget", pageId: "page-index", widget: text }]);
+    const created = result.pages[0]!.widgets.find((widget) => widget.id === text.id);
+    expect(created).toMatchObject({
+      type: "text",
+      style: { fontId: "playfair-display", fontFamily: "Playfair Display, Georgia, serif" }
+    });
+    expect(() => applyCommands(document, [{
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-title",
+      patch: { type: "text", color: "#111; position: fixed" }
+    }])).toThrow(new DocumentValidationError("Text color must be a hexadecimal colour"));
+    expect(() => applyCommands(document, [{
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-field",
+      patch: { type: "shape", fill: "url(https://example.test/fill)" }
+    }])).toThrow(new DocumentValidationError("Shape fill must be a hexadecimal colour"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;

@@ -29,7 +29,7 @@ export const renderViewerDocument = ({
     <meta name="description" content="${escapeHtml(page.metadata.description)}">
     <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
     ${previewMeta}
-    <style>${viewerDocumentCss}</style>
+    <style>${viewerDocumentCss(page)}</style>
   </head>
   <body data-steadymag-viewer="true" data-preview="${preview}">
     ${pageMarkup}

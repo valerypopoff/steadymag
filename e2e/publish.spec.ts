@@ -14,7 +14,7 @@ test("a publish is immutable after a later draft edit", async ({ page, request }
   await page.getByLabel("Email").fill(email!);
   await page.getByLabel("Password").fill(password!);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Field Notes" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Field Notes", exact: true })).toBeVisible();
 
   await page.getByLabel("Widgets").getByRole("button", { name: "Editorial title text" }).click();
   const editor = page.getByLabel("Text content");
@@ -141,12 +141,56 @@ test("the canvas reloads the authoritative draft after a stale geometry command"
   await secondPage.close();
 });
 
+test("the canvas authors text, shapes, and self-hosted typography", async ({ page, request }) => {
+  const marker = `Local type proof ${Date.now()}`;
+  await signIn(page);
+
+  await page.getByLabel("Add widget").getByRole("button", { name: "Text", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("added to the desktop layout");
+  const textEditor = page.getByLabel("Text content");
+  await textEditor.fill(marker);
+  await textEditor.blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByLabel("Font family").selectOption("space-grotesk");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByLabel("Text align").selectOption("center");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
+  await page.getByLabel("Add widget").getByRole("button", { name: "Ellipse", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /^Ellipse \d+$/ })).toBeVisible();
+  await page.getByLabel("Shape type").selectOption("rectangle");
+  await page.getByLabel("Corner radius").fill("32");
+  await page.getByLabel("Corner radius").blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const previewText = page.frameLocator('iframe[title="Shared Viewer preview"]').getByText(marker);
+  await expect(previewText).toBeVisible();
+  await expect(previewText).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
+  await expect(previewText).toHaveCSS("text-align", "center");
+
+  await page.getByRole("button", { name: "Publish revision" }).click();
+  await expect(page.getByRole("status")).toContainText("Published immutable revision");
+  const publicResponse = await request.get(`${viewerBaseUrl}/p/field-notes`);
+  const publicHtml = await publicResponse.text();
+  expect(publicHtml).toContain(marker);
+  expect(publicHtml).toContain('/fonts/space-grotesk.woff2');
+  expect(publicHtml).toContain('border-radius:32px');
+  expect(publicHtml).not.toContain("fonts.googleapis.com");
+
+  const fontResponse = await request.get(`${viewerBaseUrl}/fonts/space-grotesk.woff2`);
+  expect(fontResponse.ok()).toBeTruthy();
+  expect(fontResponse.headers()["content-type"]).toContain("font/woff2");
+  expect(fontResponse.headers()["cache-control"]).toContain("immutable");
+});
+
 const signIn = async (page: import("@playwright/test").Page): Promise<void> => {
   await page.goto("/");
   await page.getByLabel("Email").fill(email!);
   await page.getByLabel("Password").fill(password!);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Field Notes" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Field Notes", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open Viewer" })).toHaveAttribute("href", `${viewerBaseUrl}/p/field-notes`);
 };
 
 const drag = async (

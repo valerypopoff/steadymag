@@ -25,6 +25,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@sinclair/typebox": "^0.34.33"
+    "@sinclair/typebox": "^0.34.33",
+    "@steadymag/font-catalog": "workspace:*"
   }
 }

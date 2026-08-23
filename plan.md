@@ -1287,6 +1287,134 @@ support → add browser parity/conflict tests.  Do not add snapping or
 multi-selection until these tests show that a single-widget transform has no
 renderer drift.
 
+### 6.3 Implementation increment — authorable text, shape, and self-hosted typography
+
+**Implementation status (2026-08-23): complete for this increment.** The
+completed Canvas can now make a new type-led composition rather than merely
+transform fixture widgets: it creates Text, Rectangle, and Ellipse widgets;
+persists typed content/style commands; and uses a renderer-owned, self-hosted
+open-font catalogue. This deliberately remains ahead of image upload, rich
+text, multi-selection, and motion so the design loop is expressive without
+widening the runtime into an asset-processing platform.
+
+**Target outcome:** an owner can add Text, Rectangle, or Ellipse widgets to the
+current layout; edit text; select from a small administrator-approved collection
+of locally served open fonts; directly set typographic and basic shape values;
+then place the result with the existing Canvas. The read-only Preview and public
+Viewer must render exactly the same local font faces, text styles, and shape
+styles. No visitor request may go to Google Fonts or any other third-party font
+host.
+
+**Build only this surface:**
+
+1. **Versioned authoring commands.** Extend `packages/document-model` with
+   explicit, schema-validated commands for `create-widget`, `set-text`, and a
+   discriminated `set-widget-style`. Keep `set-geometry` as the only geometry
+   command and keep Mobile geometry sparse. A creation command carries a stable
+   client-generated widget ID, complete valid initial widget data, and the
+   current page ID; duplicate IDs, unknown page IDs, invalid styles, and widget
+   type/style mismatches fail before persistence. Text style edits may change
+   only font ID, allowed weight, size, line height, letter spacing, color,
+   alignment, and semantic tag. Shape style edits may change only fill and
+   corner radius, with ellipse radius remaining a viewer concern. Do not create
+   generic JSON-path patches or allow untyped CSS blobs. New Text widgets must
+   name a catalogue font; the server canonicalizes their fallback family and
+   accepts only hexadecimal Text colours and Shape fills. Existing legacy
+   documents remain readable while new authoring cannot create a raw font/CSS
+   escape hatch.
+
+2. **Small local font catalogue.** Add a reviewed, instance-controlled starter
+   catalogue of a few bundled open-licensed WOFF2 families, including a display
+   face, a neutral sans, and a monospace face. Each catalogue record has an
+   immutable ID, family name, supported weights/styles, provider, license name,
+   license URL, and a content hash. The dependency manifests/lockfile and a
+   licence manifest are checked into the repository; the locked Fontsource
+   packages supply the WOFF2 files during Docker build. The App verifies each
+   hash at startup and serves it from a stable local `/fonts/*` route; Docker
+   and Caddy never proxy the request to a third party. Documents store catalogue
+   IDs rather than arbitrary CSS family strings. The App accepts only IDs in the
+   configured catalogue, while the document-model command keeps the contract
+   structurally typed and portable. A later media/font-library increment may
+   move the same catalogue records and files into S3-compatible storage, but it
+   must preserve IDs and rendered output.
+
+3. **Renderer-owned font and style output.** Move text family resolution into
+   the shared renderer. It emits deterministic local `@font-face` declarations
+   for the catalogue entries actually used by the resolved page, a safe fallback
+   stack, and the selected weight/style. Apply text alignment, color, font size,
+   line height, letter spacing, and semantic tag in the same component used by
+   Canvas, Preview, and published HTML. Shapes keep their semantic viewer
+   treatment while reflecting fill and radius. Studio must not maintain a second
+   typography stylesheet or renderer-only interpretation.
+
+4. **Canvas creation and selection behavior.** Add a compact Canvas toolbar:
+   `Text`, `Rectangle`, and `Ellipse`. A new widget is created at the visible
+   artboard centre in unscaled design coordinates, with deliberate, documented
+   defaults (readable display text, nonzero dimensions, local catalogue font,
+   color/fill, and a z-index above existing widgets). Consecutive creations use
+   a small deterministic cascade so they remain selectable, never an invisible
+   stack. Persist creation first; select the new widget only after the returned
+   authoritative draft contains its ID. A failed or stale creation reloads the
+   draft and leaves no phantom selection. The existing single-selection Canvas
+   then handles movement, resize, rotation, and layout-specific geometry
+   exactly as it does for fixture widgets.
+
+5. **Focused authoring inspector.** Keep the text content editor but add
+   controls for semantic tag, local font, available weight, size, line height,
+   tracking, alignment, and color. Add shape type, fill, and corner-radius
+   controls. Controls show inherited versus overridden Mobile geometry only;
+   text content and visual styles remain shared across layouts in this
+   increment. Validate numeric ranges locally for responsive feedback, then
+   rely on the same server command validation for authority. Serialise all
+   mutations through the existing write boundary, and disable conflicting
+   controls only while their request is in flight—never by silently dropping a
+   completed user edit.
+
+6. **Deliberate exclusions.** Do not add image/SVG upload, S3 object storage,
+   remote/provider font importing, custom font upload, rich-text spans, inline
+   links, gradients, shadows, strokes, opacity/z-order controls, delete,
+   duplicate, undo/redo, multi-select, snapping, animation, code, or embeds.
+   These are real roadmap work, but combining them with the first authoring and
+   self-hosted-font boundary would obscure failures and delay a usable design
+   loop.
+
+**Data and package seams:**
+
+| Seam | Responsibility |
+|---|---|
+| `packages/document-model` | Widget/style command schemas, deterministic application, no-op detection, duplicate-ID validation, and document references to font catalogue IDs. |
+| `packages/renderer` | The only font-ID-to-`@font-face`/CSS mapping and the same text/shape output in Canvas, Preview, and public pages. |
+| `apps/app` | Local font catalogue policy, static font and license-notice routes, typed request validation, expected-version persistence, and public immutable-revision rendering. |
+| `apps/studio` | Add-widget toolbar, authoritative selection after creation, focused style inspector, and existing command/conflict presentation. |
+| `Docker/Caddy` | Package and serve font files from the self-hosted App path with long-lived immutable caching; never introduce an external font origin. |
+
+**Proof requirements and completion evidence:** the command suite now covers
+valid creation/style application, duplicate creation rejection, invalid
+font-ID/weight rejection, sparse Mobile geometry, and no-op visual-style
+suppression. An App route test proves Fastify preserves a numeric local-font
+weight through request validation. Renderer tests assert only same-origin font
+URLs. The credentialed browser suite runs against a newly bootstrapped isolated
+Compose stack and covers immutable publishing, Desktop/Mobile Canvas parity,
+stale-draft recovery, creation of Text and Shape widgets, text/style editing,
+Preview CSS, published HTML, and the cached `/fonts/space-grotesk.woff2` route.
+The stale recovery case exercises the shared mutation/reload boundary used by
+creation and style writes, so a rejected authoring write cannot leave an
+authoritative phantom selection.
+
+**Exit evidence:** on a fresh local instance, a designer can turn the seeded
+page into a visibly non-template, type-led composition with at least two local
+font families and overlapping shapes, then see identical output in Canvas,
+Preview, and the published Viewer. Network inspection contains no third-party
+font request, and every authored change survives an App restart. This advances
+P0.4, P0.6, and P0.7 but does not claim the P0 design gate complete: images,
+responsive styling, motion, and the broader composition toolset remain
+separate increments.
+
+**Verified 2026-08-23:** `pnpm typecheck`, 24 unit tests, Docker production
+image builds, and all four credentialed browser cases passed on a fresh,
+isolated port-8081 Compose stack. The stack and its disposable PostgreSQL volume
+were then removed; the ordinary local stack was not modified.
+
 ## 7. Deliberate early exclusions
 
 Do not block the first self-hosted release on a public template marketplace,
