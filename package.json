@@ -15,7 +15,7 @@
     "db:seed": "pnpm --filter @steadymag/app db:seed"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["argon2", "esbuild"]
+    "onlyBuiltDependencies": ["argon2", "esbuild", "sharp"]
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",

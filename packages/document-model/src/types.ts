@@ -92,13 +92,17 @@ export const PictureWidgetSchema = Type.Intersect([
   Type.Object({
     type: Type.Literal("picture"),
     content: Type.Object({
-      assetRef: Type.String({ minLength: 1 }),
+      assetVersionId: Type.String({ minLength: 1 }),
       alt: Type.String(),
       decorative: Type.Boolean()
     }),
     style: Type.Object({
       objectFit: Type.Union([Type.Literal("cover"), Type.Literal("contain")]),
-      borderRadius: Type.Number({ minimum: 0 })
+      borderRadius: Type.Number({ minimum: 0 }),
+      focalPoint: Type.Object({
+        x: Type.Number({ minimum: 0, maximum: 1 }),
+        y: Type.Number({ minimum: 0, maximum: 1 })
+      })
     })
   })
 ]);
@@ -136,7 +140,7 @@ export const PageSchema = Type.Object({
 export type Page = Static<typeof PageSchema>;
 
 export const ProjectDocumentSchema = Type.Object({
-  schemaVersion: Type.Literal(1),
+  schemaVersion: Type.Literal(2),
   id: Type.String({ minLength: 1 }),
   name: Type.String({ minLength: 1 }),
   slug: SlugSchema,
@@ -146,6 +150,24 @@ export const ProjectDocumentSchema = Type.Object({
   })
 });
 export type ProjectDocument = Static<typeof ProjectDocumentSchema>;
+
+export interface AssetVariant {
+  width: number;
+  height: number;
+}
+
+export interface PictureAssetManifestEntry {
+  assetVersionId: string;
+  width: number;
+  height: number;
+  variants: AssetVariant[];
+}
+
+export interface AssetManifest {
+  images: PictureAssetManifestEntry[];
+}
+
+export type AssetRenderContext = Readonly<Record<string, PictureAssetManifestEntry>>;
 
 export interface ResolvedWidgetBase {
   id: string;

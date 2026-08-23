@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, sql } from "drizzle-orm";
 
-import type { ProjectDocument } from "@steadymag/document-model";
+import { migrateProjectDocument, type AssetManifest, type ProjectDocument } from "@steadymag/document-model";
 
 import type { Database } from "./client.js";
-import { projectRevisions, projects } from "./schema.js";
+import { projectRevisionAssets, projectRevisions, projects } from "./schema.js";
 import type { ProjectRecord, ProjectRepository, PublishedRevisionRecord } from "../services/project-service.js";
 
 export class PostgresProjectRepository implements ProjectRepository {
@@ -65,7 +65,8 @@ export class PostgresProjectRepository implements ProjectRepository {
     expectedVersion: number;
     createdByUserId: string;
     document: ProjectDocument;
-    assetManifest: Record<string, unknown>;
+    assetManifest: AssetManifest;
+    assetVersionIds: string[];
     metadata: Record<string, unknown>;
   }): Promise<PublishedRevisionRecord | null> {
     return this.database.transaction(async (transaction) => {
@@ -97,6 +98,12 @@ export class PostgresProjectRepository implements ProjectRepository {
         metadata: input.metadata,
         createdByUserId: input.createdByUserId
       });
+      if (input.assetVersionIds.length > 0) {
+        await transaction.insert(projectRevisionAssets).values(input.assetVersionIds.map((assetVersionId) => ({
+          projectRevisionId: revisionId,
+          assetVersionId
+        })));
+      }
       await transaction.update(projects).set({
         publishedRevisionId: revisionId,
         updatedAt: new Date()
@@ -108,6 +115,7 @@ export class PostgresProjectRepository implements ProjectRepository {
         projectSlug: current.slug,
         document: input.document,
         revisionNumber,
+        assetManifest: input.assetManifest,
         metadata: input.metadata
       };
     });
@@ -120,6 +128,7 @@ export class PostgresProjectRepository implements ProjectRepository {
       revisionId: projectRevisions.id,
       revisionNumber: projectRevisions.revisionNumber,
       document: projectRevisions.document,
+      assetManifest: projectRevisions.assetManifest,
       metadata: projectRevisions.metadata
     }).from(projects).innerJoin(
       projectRevisions,
@@ -133,8 +142,9 @@ export class PostgresProjectRepository implements ProjectRepository {
       id: row.revisionId,
       projectId: row.projectId,
       projectSlug: row.projectSlug,
-      document: row.document as ProjectDocument,
+      document: migrateProjectDocument(row.document),
       revisionNumber: row.revisionNumber,
+      assetManifest: row.assetManifest as AssetManifest,
       metadata: row.metadata as Record<string, unknown>
     };
   }
@@ -145,7 +155,7 @@ const toProjectRecord = (row: typeof projects.$inferSelect): ProjectRecord => ({
   workspaceId: row.workspaceId,
   name: row.name,
   slug: row.slug,
-  draftDocument: row.draftDocument as ProjectDocument,
+  draftDocument: migrateProjectDocument(row.draftDocument),
   draftVersion: row.draftVersion,
   publishedRevisionId: row.publishedRevisionId
 });

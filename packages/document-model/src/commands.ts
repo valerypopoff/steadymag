@@ -1,6 +1,14 @@
 import { getFont, type FontId } from "@steadymag/font-catalog";
 
-import type { Geometry, LayoutName, ProjectDocument, ShapeWidget, TextWidget, Widget } from "./types.js";
+import type {
+  Geometry,
+  LayoutName,
+  PictureWidget,
+  ProjectDocument,
+  ShapeWidget,
+  TextWidget,
+  Widget
+} from "./types.js";
 import { normalizeRotation, type GeometryPatch } from "./geometry.js";
 import { DocumentValidationError, validateProjectDocument } from "./resolve.js";
 
@@ -42,11 +50,26 @@ export interface ShapeStylePatch {
   shape?: ShapeWidget["content"]["shape"];
 }
 
+export interface PictureStylePatch {
+  type: "picture";
+  objectFit?: PictureWidget["style"]["objectFit"];
+  focalPoint?: PictureWidget["style"]["focalPoint"];
+}
+
 export interface SetWidgetStyleCommand {
   kind: "set-widget-style";
   pageId: string;
   widgetId: string;
-  patch: TextStylePatch | ShapeStylePatch;
+  patch: TextStylePatch | ShapeStylePatch | PictureStylePatch;
+}
+
+export interface SetPictureContentCommand {
+  kind: "set-picture-content";
+  pageId: string;
+  widgetId: string;
+  assetVersionId?: string;
+  alt?: string;
+  decorative?: boolean;
 }
 
 export interface SetGeometryCommand {
@@ -57,7 +80,12 @@ export interface SetGeometryCommand {
   patch: GeometryPatch;
 }
 
-export type ProjectCommand = CreateWidgetCommand | SetTextCommand | SetWidgetStyleCommand | SetGeometryCommand;
+export type ProjectCommand =
+  | CreateWidgetCommand
+  | SetTextCommand
+  | SetWidgetStyleCommand
+  | SetPictureContentCommand
+  | SetGeometryCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
@@ -95,6 +123,14 @@ export const applyCommands = (
       continue;
     }
 
+    if (command.kind === "set-picture-content") {
+      if (widget.type !== "picture") {
+        throw new DocumentValidationError("Only Picture widgets accept set-picture-content commands");
+      }
+      applyPictureContentCommand(widget, command);
+      continue;
+    }
+
     if (command.kind === "set-widget-style") {
       applyStyleCommand(widget, command);
       continue;
@@ -116,10 +152,30 @@ const applyStyleCommand = (widget: Widget, command: SetWidgetStyleCommand): void
     return;
   }
 
+  if (command.patch.type === "picture") {
+    if (widget.type !== "picture") {
+      throw new DocumentValidationError("Only Picture widgets accept picture style commands");
+    }
+    applyPictureStylePatch(widget, command.patch);
+    return;
+  }
+
   if (widget.type !== "shape") {
     throw new DocumentValidationError("Only Shape widgets accept shape style commands");
   }
   applyShapeStylePatch(widget, command.patch);
+};
+
+const applyPictureContentCommand = (widget: PictureWidget, command: SetPictureContentCommand): void => {
+  if (command.assetVersionId === undefined && command.alt === undefined && command.decorative === undefined) {
+    throw new DocumentValidationError("Picture content commands require at least one content field");
+  }
+  if (command.assetVersionId !== undefined) {
+    assertNonEmptyString("Picture asset version id", command.assetVersionId);
+    widget.content.assetVersionId = command.assetVersionId;
+  }
+  if (command.alt !== undefined) widget.content.alt = command.alt;
+  if (command.decorative !== undefined) widget.content.decorative = command.decorative;
 };
 
 const applyTextStylePatch = (widget: TextWidget, patch: TextStylePatch): void => {
@@ -176,6 +232,22 @@ const applyShapeStylePatch = (widget: ShapeWidget, patch: ShapeStylePatch): void
   if (patch.shape !== undefined) widget.content.shape = patch.shape;
 };
 
+const applyPictureStylePatch = (widget: PictureWidget, patch: PictureStylePatch): void => {
+  if (patch.objectFit === undefined && patch.focalPoint === undefined) {
+    throw new DocumentValidationError("Picture style commands require at least one style field");
+  }
+  if (patch.objectFit !== undefined) {
+    if (patch.objectFit !== "cover" && patch.objectFit !== "contain") {
+      throw new DocumentValidationError("Picture object fit must be cover or contain");
+    }
+    widget.style.objectFit = patch.objectFit;
+  }
+  if (patch.focalPoint !== undefined) {
+    assertFocalPoint(patch.focalPoint);
+    widget.style.focalPoint = patch.focalPoint;
+  }
+};
+
 const hasTextStyleChange = (patch: TextStylePatch): boolean =>
   patch.fontId !== undefined || patch.fontWeight !== undefined || patch.fontSize !== undefined ||
   patch.lineHeight !== undefined || patch.letterSpacing !== undefined || patch.color !== undefined ||
@@ -209,6 +281,11 @@ const validateCreatedWidget = (widget: Widget): void => {
   }
   if (widget.type === "shape") {
     assertHexColor("Shape fill", widget.style.fill);
+    return;
+  }
+  if (widget.type === "picture") {
+    assertNonEmptyString("Picture asset version id", widget.content.assetVersionId);
+    assertFocalPoint(widget.style.focalPoint);
   }
 };
 
@@ -227,6 +304,16 @@ const assertFinite = (label: string, value: number): void => {
 const assertFiniteAtLeast = (label: string, value: number, minimum: number): void => {
   assertFinite(label, value);
   if (value < minimum) throw new DocumentValidationError(`${label} must be at least ${minimum}`);
+};
+
+const assertNonEmptyString = (label: string, value: string): void => {
+  if (value.trim().length === 0) throw new DocumentValidationError(`${label} must not be empty`);
+};
+
+const assertFocalPoint = (value: PictureWidget["style"]["focalPoint"]): void => {
+  if (!Number.isFinite(value.x) || !Number.isFinite(value.y) || value.x < 0 || value.x > 1 || value.y < 0 || value.y > 1) {
+    throw new DocumentValidationError("Picture focal point values must be between 0 and 1");
+  }
 };
 
 const applyGeometryCommand = (widget: Widget, command: SetGeometryCommand): void => {

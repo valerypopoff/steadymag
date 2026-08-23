@@ -9,13 +9,16 @@ creates an immutable revision.
 
 The revision-to-render slice includes local owner bootstrap/login, a PostgreSQL
 project draft, desktop/mobile sparse overrides, a direct-manipulation Canvas,
-server-rendered public pages, an atomic publish operation, and a small
-self-hosted font catalogue. The Canvas uses the same Viewer component as
-Preview and supports creation of Text, Rectangle, and Ellipse widgets; text and
-shape authoring; selecting one widget; drag move; eight-handle resize; rotation;
-arrow-key nudge (Shift = 10 units); and zoom. It intentionally does **not** yet
-include multi-selection, snapping, alignment guides, upload/media pipeline,
-custom-font uploads, animation, embeds, domains, teams, or static export.
+server-rendered public pages, atomic immutable publish, a small self-hosted font
+catalogue, and an S3-compatible raster-image catalogue. The Canvas uses the
+same Viewer component as Preview and supports creation of Text, Rectangle,
+Ellipse, and selected-image Picture widgets; text, shape, and Picture authoring;
+selection; drag move; eight-handle resize; rotation; arrow-key nudge (Shift = 10
+units); and zoom. Pictures support local JPEG/PNG/WebP upload, accessible
+alt/decorative treatment, `cover`/`contain`, and numeric focal point. It
+intentionally does **not** yet include multi-selection, snapping, alignment
+guides, visual cropping, custom-font uploads, animation, embeds, domains,
+teams, static export, or media deletion.
 
 ## Run locally
 
@@ -26,12 +29,13 @@ custom-font uploads, animation, embeds, domains, teams, or static export.
 
 The Caddy configuration deliberately keeps the Studio/API origin
 (`studio.localhost`) separate from the public Viewer origin
-(`viewer.localhost`). Studio proxies its authenticated preview HTML and fixture
-media through the App, so preview and published pages use identical renderer
-URLs. The public Viewer routes only published pages and public assets;
-control-plane paths return `404`, and the Viewer never reads drafts.
+(`viewer.localhost`). Studio proxies its authenticated preview HTML and draft
+media through the App, so Canvas, Preview, and published pages use the same
+shared renderer with context-appropriate media URLs. The public Viewer routes
+only published pages and public variants; control-plane paths return `404`, and
+the Viewer never reads drafts.
 Studio's hashed build assets instead use `/studio-assets/*`; keeping that
-namespace separate from `/assets/*` prevents the authenticated Studio bundle
+namespace separate from `/media/*` prevents the authenticated Studio bundle
 from colliding with project media at the reverse proxy.
 
 This checked-in Caddyfile is a **local-development** configuration: it serves
@@ -71,11 +75,11 @@ published revisions, so run it only against disposable local development data.
 For a clean proof without touching the normal local stack, combine
 [`compose.yaml`](compose.yaml) with [`compose.e2e.yaml`](compose.e2e.yaml) under
 a different project name. It exposes the isolated Studio and Viewer at port
-8081 and creates a separate disposable PostgreSQL volume:
+8081 and creates separate disposable PostgreSQL and SeaweedFS volumes:
 
 ```powershell
 $env:PUBLIC_VIEWER_ORIGIN = "http://viewer.localhost:8081"
-docker-compose -p steadymag-e2e -f compose.yaml -f compose.e2e.yaml up -d --build
+docker compose -p steadymag-e2e -f compose.yaml -f compose.e2e.yaml up -d --build
 ```
 
 Bootstrap `http://studio.localhost:8081`, then set both E2E base URLs to the
@@ -114,10 +118,12 @@ geometry; Mobile writes remain sparse overrides.
 
 The current Canvas is intentionally single-selection only. The add-widget
 toolbar creates Text, Rectangle, and Ellipse widgets at the artboard centre with
-a small deterministic cascade and a z-index above the existing page. Creation
-is persisted before the new widget is selected. Text controls edit content,
-semantic tag, font family/weight, size, line height, tracking, alignment, and
-colour; shape controls edit rectangle/ellipse, fill, and corner radius. Shared
+a small deterministic cascade and a z-index above the existing page. Its Image
+action opens the workspace image tray; uploading does not create a Picture until
+a ready asset is explicitly selected. Creation is persisted before the new
+widget is selected. Text controls edit content, semantic tag, font
+family/weight, size, line height, tracking, alignment, and colour; shape
+controls edit rectangle/ellipse, fill, and corner radius. Shared
 text and style values do not gain Mobile overrides in this increment—only
 geometry does. Snapping, guides, multi-select, groups, locking, z-order
 controls, delete, and duplicate are the next transform-layer increment rather
@@ -138,6 +144,34 @@ their stored fallback family is canonicalized by the command layer. In this
 first styling slice, Text colours and Shape fills are hexadecimal colours rather
 than arbitrary CSS values.
 
+## Self-hosted image assets
+
+The App accepts one authenticated JPEG, PNG, or WebP upload at a time (maximum
+25 MB and 40 megapixels). It inspects decoded bytes, rejects animation and
+unsupported formats, applies EXIF orientation, strips metadata by normalizing
+to WebP, and creates non-upscaled 640, 1280, and 1920-pixel WebP variants. A
+small image may have fewer variants when those sizes collapse to the same
+width. The original client upload is not retained or served.
+
+Object bytes are stored beneath workspace and immutable asset-version prefixes
+in the configured S3-compatible bucket. The bundled Compose stack starts
+SeaweedFS with its own `media-data` volume; a client can instead supply another
+S3-compatible endpoint using `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_FORCE_PATH_STYLE`. The App
+creates the configured bucket at startup and will not fall back to filesystem
+storage. Use a unique production bucket and non-default credentials.
+
+Canvas and Preview receive authenticated `/api/media/...` variant URLs scoped to
+the active workspace. `/media/...` can return only a generated variant that is
+referenced by a published revision, with an immutable cache header; a guessed
+draft asset ID or a source-object key cannot expose the image. Published
+revisions snapshot their asset manifest and reference rows. Uploading another
+image never rewrites an already-published Picture. This increment intentionally
+retains unused asset versions: deletion and garbage collection need explicit
+revision-lifecycle rules first. A Picture marked non-decorative must have
+non-whitespace alternative text before it can be published; the draft can stay
+in progress while that text is being authored.
+
 ## Database migrations
 
 The App runs checked-in Drizzle migrations before it starts. Applied migration
@@ -147,7 +181,14 @@ as `/p/{project-slug}`, independent of workspace ownership.
 
 ## Persistence and recovery
 
-PostgreSQL is the only runtime store in this slice. The production roadmap adds
-S3-compatible media, but neither a local Docker volume nor a same-VM database
-is a backup. Before production, schedule encrypted PostgreSQL and object-store
+PostgreSQL stores workspace metadata, project drafts, immutable revisions, and
+asset catalogues; the configured S3-compatible store holds normalized image
+objects. Neither a same-VM PostgreSQL volume nor the same-VM media volume is a
+backup. Before production, schedule encrypted PostgreSQL and object-store
 backups outside the VM and regularly restore them into a clean instance.
+
+The App verifies the configured bucket before it starts and creates it only
+when S3 reports it is missing. An access, region, endpoint, or credential error
+is surfaced instead of being misclassified as a missing bucket. The asset
+catalogue indexes the workspace tray and public revision-reference lookup for
+the intended moderate per-workspace project volume.

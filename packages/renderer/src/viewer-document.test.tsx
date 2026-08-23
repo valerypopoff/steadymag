@@ -48,4 +48,30 @@ describe("Viewer document", () => {
     expect(css).not.toContain("fonts.googleapis.com");
     expect(css).not.toContain("fontsource.org");
   });
+
+  it("renders immutable local responsive Picture variants from the supplied asset context", () => {
+    const document = createFieldNotesDocument();
+    const picture = document.pages[0]!.widgets.find((widget) => widget.type === "picture");
+    if (picture?.type !== "picture") throw new Error("Fixture must contain a Picture");
+    picture.style.focalPoint = { x: 0.2, y: 0.8 };
+    const page = resolvePage(document, "index", "desktop");
+    const html = renderViewerDocument({
+      page,
+      canonicalUrl: "http://viewer.localhost/p/field-notes",
+      assets: {
+        [picture.content.assetVersionId]: {
+          assetVersionId: picture.content.assetVersionId,
+          width: 800,
+          height: 900,
+          variants: [{ width: 640, height: 720 }, { width: 800, height: 900 }]
+        }
+      }
+    });
+
+    expect(html).toContain(`/media/${picture.content.assetVersionId}/800.webp`);
+    expect(html).toContain(`/media/${picture.content.assetVersionId}/640.webp 640w`);
+    expect(html).toContain('sizes="588px"');
+    expect(html).toContain('--sm-object-position:20% 80%');
+    expect(html).not.toContain("fixture-aurora.svg");
+  });
 });

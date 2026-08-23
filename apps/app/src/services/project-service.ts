@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import {
   applyCommands,
+  assetRenderContextFromManifest,
+  DocumentValidationError,
+  pictureAssetVersionIds,
   resolvePage,
   validateProjectDocument,
+  type AssetManifest,
+  type AssetRenderContext,
   type LayoutName,
   type ProjectCommand,
   type ProjectDocument,
@@ -27,7 +32,12 @@ export interface PublishedRevisionRecord {
   projectSlug: string;
   document: ProjectDocument;
   revisionNumber: number;
+  assetManifest: AssetManifest;
   metadata: Record<string, unknown>;
+}
+
+export interface AssetManifestResolver {
+  buildManifest(workspaceId: string, document: ProjectDocument): Promise<AssetManifest>;
 }
 
 export interface ProjectRepository {
@@ -46,7 +56,8 @@ export interface ProjectRepository {
     expectedVersion: number;
     createdByUserId: string;
     document: ProjectDocument;
-    assetManifest: Record<string, unknown>;
+    assetManifest: AssetManifest;
+    assetVersionIds: string[];
     metadata: Record<string, unknown>;
   }): Promise<PublishedRevisionRecord | null>;
   getPublished(projectSlug: string): Promise<PublishedRevisionRecord | null>;
@@ -67,11 +78,14 @@ export class DraftConflictError extends Error {
 }
 
 export class ProjectService {
-  public constructor(private readonly repository: ProjectRepository) {}
+  public constructor(
+    private readonly repository: ProjectRepository,
+    private readonly assets: AssetManifestResolver
+  ) {}
 
-  public async createSeededProject(workspaceId: string): Promise<ProjectRecord> {
+  public async createSeededProject(workspaceId: string, seedAssetVersionId?: string): Promise<ProjectRecord> {
     const id = randomUUID();
-    const document = createFieldNotesDocument();
+    const document = createFieldNotesDocument(seedAssetVersionId);
     document.id = id;
     return this.repository.create({
       id,
@@ -108,6 +122,7 @@ export class ProjectService {
     }
 
     const nextDocument = applyCommands(current.draftDocument, input.commands);
+    await this.assets.buildManifest(input.workspaceId, nextDocument);
     if (documentsAreEqual(current.draftDocument, nextDocument)) {
       return current;
     }
@@ -129,9 +144,18 @@ export class ProjectService {
     projectId: string;
     pageSlug: string;
     layout: LayoutName;
-  }): Promise<{ project: ProjectRecord; page: ResolvedPage }> {
+  }): Promise<{ project: ProjectRecord; page: ResolvedPage; assets: AssetRenderContext }> {
     const project = await this.getDraft(input.workspaceId, input.projectId);
-    return { project, page: resolvePage(project.draftDocument, input.pageSlug, input.layout) };
+    const manifest = await this.assets.buildManifest(input.workspaceId, project.draftDocument);
+    return {
+      project,
+      page: resolvePage(project.draftDocument, input.pageSlug, input.layout),
+      assets: assetRenderContextFromManifest(manifest)
+    };
+  }
+
+  public async draftAssetContext(workspaceId: string, document: ProjectDocument): Promise<AssetRenderContext> {
+    return assetRenderContextFromManifest(await this.assets.buildManifest(workspaceId, document));
   }
 
   public async publish(input: {
@@ -145,14 +169,17 @@ export class ProjectService {
       throw new DraftConflictError(current.draftVersion);
     }
     validateProjectDocument(current.draftDocument);
+    validatePictureAccessibility(current.draftDocument);
 
+    const assetManifest = await this.assets.buildManifest(input.workspaceId, current.draftDocument);
     const published = await this.repository.publishIfVersion({
       workspaceId: input.workspaceId,
       projectId: input.projectId,
       expectedVersion: input.expectedVersion,
       createdByUserId: input.createdByUserId,
       document: current.draftDocument,
-      assetManifest: buildAssetManifest(current.draftDocument),
+      assetManifest,
+      assetVersionIds: pictureAssetVersionIds(current.draftDocument),
       metadata: buildPublishMetadata(current.draftDocument)
     });
     if (!published) {
@@ -166,20 +193,18 @@ export class ProjectService {
     projectSlug: string;
     pageSlug: string;
     layout: LayoutName;
-  }): Promise<{ revision: PublishedRevisionRecord; page: ResolvedPage }> {
+  }): Promise<{ revision: PublishedRevisionRecord; page: ResolvedPage; assets: AssetRenderContext }> {
     const revision = await this.repository.getPublished(input.projectSlug);
     if (!revision) {
       throw new ProjectNotFoundError();
     }
-    return { revision, page: resolvePage(revision.document, input.pageSlug, input.layout) };
+    return {
+      revision,
+      page: resolvePage(revision.document, input.pageSlug, input.layout),
+      assets: assetRenderContextFromManifest(revision.assetManifest)
+    };
   }
 }
-
-const buildAssetManifest = (document: ProjectDocument): Record<string, unknown> => ({
-  assets: [...new Set(document.pages.flatMap((page) => page.widgets.flatMap((widget) =>
-    widget.type === "picture" ? [widget.content.assetRef] : []
-  )))]
-});
 
 const buildPublishMetadata = (document: ProjectDocument): Record<string, unknown> => ({
   pages: document.pages.map((page) => ({
@@ -192,3 +217,13 @@ const buildPublishMetadata = (document: ProjectDocument): Record<string, unknown
 
 const documentsAreEqual = (left: ProjectDocument, right: ProjectDocument): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
+
+const validatePictureAccessibility = (document: ProjectDocument): void => {
+  for (const page of document.pages) {
+    for (const widget of page.widgets) {
+      if (widget.type === "picture" && !widget.content.decorative && widget.content.alt.trim().length === 0) {
+        throw new DocumentValidationError(`Picture ${widget.id} needs alternative text or must be decorative before publishing`);
+      }
+    }
+  }
+};

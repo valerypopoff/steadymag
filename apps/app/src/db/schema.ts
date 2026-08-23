@@ -1,4 +1,4 @@
-import { integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
@@ -54,4 +54,55 @@ export const projectRevisions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
   },
   (table) => [uniqueIndex("project_revisions_project_number_unique").on(table.projectId, table.revisionNumber)]
+);
+
+export const assets = pgTable("assets", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  createdByUserId: text("created_by_user_id").notNull().references(() => users.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
+});
+
+export const assetVersions = pgTable(
+  "asset_versions",
+  {
+    id: text("id").primaryKey(),
+    assetId: text("asset_id").notNull().references(() => assets.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    normalizedMimeType: text("normalized_mime_type").notNull(),
+    sourceSha256: text("source_sha256").notNull(),
+    sourceObjectKey: text("source_object_key").notNull(),
+    byteSize: integer("byte_size").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    status: text("status").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => [index("asset_versions_workspace_status_created_at_index").on(table.workspaceId, table.status, table.createdAt)]
+);
+
+export const assetVariants = pgTable(
+  "asset_variants",
+  {
+    assetVersionId: text("asset_version_id").notNull().references(() => assetVersions.id, { onDelete: "cascade" }),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    byteSize: integer("byte_size").notNull(),
+    objectKey: text("object_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => [primaryKey({ columns: [table.assetVersionId, table.width] })]
+);
+
+export const projectRevisionAssets = pgTable(
+  "project_revision_assets",
+  {
+    projectRevisionId: text("project_revision_id").notNull().references(() => projectRevisions.id, { onDelete: "cascade" }),
+    assetVersionId: text("asset_version_id").notNull().references(() => assetVersions.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectRevisionId, table.assetVersionId] }),
+    index("project_revision_assets_asset_version_id_index").on(table.assetVersionId)
+  ]
 );

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  AssetRenderContext,
   Canvas,
   EditableGeometryProperty,
   Geometry,
   GeometryPatch,
   LayoutName,
+  PictureWidget,
+  PictureStylePatch,
   ProjectCommand,
   ProjectDocument,
   ShapeWidget,
@@ -46,6 +49,13 @@ interface ProjectSummary {
 type SurfaceMode = "canvas" | "preview";
 type NewWidgetType = "text" | "rectangle" | "ellipse";
 
+interface ImageAsset {
+  assetVersionId: string;
+  width: number;
+  height: number;
+  variants: { width: number; height: number }[];
+}
+
 class ApiError extends Error {
   public constructor(public readonly status: number, message: string) {
     super(message);
@@ -57,6 +67,9 @@ export const StudioApp = () => {
   const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [project, setProject] = useState<StudioProject | null>(null);
+  const [assets, setAssets] = useState<AssetRenderContext>({});
+  const [assetLibrary, setAssetLibrary] = useState<ImageAsset[]>([]);
+  const [assetTrayTarget, setAssetTrayTarget] = useState<string | null | undefined>(undefined);
   const [layout, setLayout] = useState<LayoutName>("desktop");
   const [pageId, setPageId] = useState<string | null>(null);
   const [widgetId, setWidgetId] = useState<string | null>(null);
@@ -132,10 +145,11 @@ export const StudioApp = () => {
     if (!firstProject) {
       throw new Error("The workspace has no project. Seed a project before opening Studio.");
     }
-    const draft = await api<{ project: StudioProject }>(`/api/projects/${firstProject.id}/draft`);
+    const draft = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${firstProject.id}/draft`);
     setIdentity(session.identity);
     setPublicViewerOrigin(config.publicViewerOrigin);
     setProject(draft.project);
+    setAssets(draft.assets);
     setPageId(draft.project.draftDocument.pages[0]?.id ?? null);
     setWidgetId(draft.project.draftDocument.pages[0]?.widgets[0]?.id ?? null);
     setNotice("Draft loaded. The canvas and Preview both use the shared Viewer renderer.");
@@ -175,12 +189,13 @@ export const StudioApp = () => {
         const currentProject = projectRef.current;
         if (!currentProject) return false;
         setNotice("Saving typed command…");
-        const result = await api<{ project: StudioProject }>(`/api/projects/${currentProject.id}/commands`, {
+        const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/commands`, {
           method: "POST",
           body: JSON.stringify({ expectedVersion: currentProject.draftVersion, commands: [command] })
         });
         projectRef.current = result.project;
         setProject(result.project);
+        setAssets(result.assets);
         setNotice(result.project.draftVersion === currentProject.draftVersion
           ? "No draft change to save."
           : `Draft saved as version ${result.project.draftVersion}.`);
@@ -203,9 +218,10 @@ export const StudioApp = () => {
   const reloadDraft = async (): Promise<void> => {
     const currentProject = projectRef.current;
     if (!currentProject) return;
-    const result = await api<{ project: StudioProject }>(`/api/projects/${currentProject.id}/draft`);
+    const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/draft`);
     projectRef.current = result.project;
     setProject(result.project);
+    setAssets(result.assets);
   };
 
   const recoverDraftAfterWriteFailure = async (error: unknown, conflictMessage: string): Promise<void> => {
@@ -263,6 +279,60 @@ export const StudioApp = () => {
     }
   };
 
+  const openAssetTray = async (target: string | null): Promise<void> => {
+    if (busy) return;
+    setAssetTrayTarget(target);
+    try {
+      const result = await api<{ assets: ImageAsset[] }>("/api/assets/images");
+      setAssetLibrary(result.assets);
+    } catch (error) {
+      setAssetTrayTarget(undefined);
+      setNotice(messageFor(error));
+    }
+  };
+
+  const uploadImage = async (file: File | null): Promise<void> => {
+    if (!file || busy) return;
+    setBusy(true);
+    setNotice("Uploading and processing image…");
+    try {
+      const form = new FormData();
+      form.set("image", file);
+      const result = await api<{ asset: ImageAsset }>("/api/assets/images", { method: "POST", body: form });
+      setAssetLibrary((current) => [result.asset, ...current.filter((asset) => asset.assetVersionId !== result.asset.assetVersionId)]);
+      setNotice("Image ready. Select it to place it on the canvas.");
+    } catch (error) {
+      setNotice(messageFor(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectImageAsset = async (asset: ImageAsset): Promise<void> => {
+    if (!page || !resolvedPage || !project || assetTrayTarget === undefined) return;
+    const target = assetTrayTarget;
+    if (typeof target === "string") {
+      if (await save({ kind: "set-picture-content", pageId: page.id, widgetId: target, assetVersionId: asset.assetVersionId })) {
+        setAssetTrayTarget(undefined);
+        setNotice("Picture source updated.");
+      }
+      return;
+    }
+    const picture = makePictureWidget({
+      asset,
+      baseCanvas: page.canvas,
+      layoutCanvas: resolvedPage.canvas,
+      layout,
+      zIndex: Math.max(0, ...page.widgets.map((candidate) => candidate.geometry.zIndex)) + 1,
+      ordinal: page.widgets.filter((candidate) => candidate.type === "picture").length
+    });
+    if (await save({ kind: "create-widget", pageId: page.id, widget: picture })) {
+      setWidgetId(picture.id);
+      setAssetTrayTarget(undefined);
+      setNotice(`${picture.name} added to the ${layout} layout.`);
+    }
+  };
+
   const saveTextStyle = (patch: Omit<TextStylePatch, "type">): void => {
     if (!page || !widget || widget.type !== "text") return;
     void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "text", ...patch } });
@@ -271,6 +341,16 @@ export const StudioApp = () => {
   const saveShapeStyle = (patch: Omit<ShapeStylePatch, "type">): void => {
     if (!page || !widget || widget.type !== "shape") return;
     void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "shape", ...patch } });
+  };
+
+  const savePictureStyle = (patch: Omit<PictureStylePatch, "type">): void => {
+    if (!page || !widget || widget.type !== "picture") return;
+    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "picture", ...patch } });
+  };
+
+  const savePictureContent = (patch: { assetVersionId?: string; alt?: string; decorative?: boolean }): void => {
+    if (!page || !widget || widget.type !== "picture") return;
+    void save({ kind: "set-picture-content", pageId: page.id, widgetId: widget.id, ...patch });
   };
 
   const saveInspectorGeometry = (property: EditableGeometryProperty, value: number): void => {
@@ -348,6 +428,16 @@ export const StudioApp = () => {
                 />
               )}
               {widget.type === "shape" && <ShapeInspector busy={busy} onSaveStyle={saveShapeStyle} widget={widget} />}
+              {widget.type === "picture" && (
+                <PictureInspector
+                  busy={busy}
+                  draftVersion={project.draftVersion}
+                  onChooseImage={() => void openAssetTray(widget.id)}
+                  onSaveContent={savePictureContent}
+                  onSaveStyle={savePictureStyle}
+                  widget={widget}
+                />
+              )}
               <div className="geometry-grid">
                 {editableGeometryProperties.map((property) => (
                   <label key={property}>
@@ -380,6 +470,7 @@ export const StudioApp = () => {
                   <button disabled={busy} onClick={() => void createWidget("text")} type="button">Text</button>
                   <button disabled={busy} onClick={() => void createWidget("rectangle")} type="button">Rectangle</button>
                   <button disabled={busy} onClick={() => void createWidget("ellipse")} type="button">Ellipse</button>
+                  <button disabled={busy} onClick={() => void openAssetTray(null)} type="button">Image</button>
                 </div>
                 <div aria-label="Canvas zoom" className="zoom-controls" role="group">
                   <button aria-label="Zoom out" disabled={zoom <= 0.4} onClick={() => setZoom((current) => Math.max(0.4, Number((current - 0.1).toFixed(1))))} type="button">−</button>
@@ -390,8 +481,32 @@ export const StudioApp = () => {
             )}
             <span className="canvas-layout-label">{layout} layout · {surfaceMode === "canvas" ? "Direct edit" : "Read-only Viewer"}</span>
           </header>
+          {assetTrayTarget !== undefined && (
+            <section aria-label="Image library" className="asset-tray">
+              <div>
+                <strong>{typeof assetTrayTarget === "string" ? "Replace Picture image" : "Add image"}</strong>
+                <p>JPEG, PNG, or WebP up to 25 MB. Images are processed and stored on this instance.</p>
+              </div>
+              <label className="button button-quiet">
+                Upload image
+                <input accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => { void uploadImage(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} type="file" />
+              </label>
+              <button className="button button-quiet" disabled={busy} onClick={() => setAssetTrayTarget(undefined)} type="button">Close</button>
+              <div className="asset-tray-list">
+                {assetLibrary.length === 0
+                  ? <p>No ready images yet. Upload one to place it.</p>
+                  : assetLibrary.map((asset) => (
+                    <button disabled={busy} key={asset.assetVersionId} onClick={() => void selectImageAsset(asset)} type="button">
+                      Use image {asset.width} × {asset.height}
+                    </button>
+                  ))}
+              </div>
+            </section>
+          )}
           {surfaceMode === "canvas" ? (
             <CanvasEditor
+              assetUrlFor={privateAssetUrl}
+              assets={assets}
               disabled={busy}
               onCommit={({ pageId: targetPageId, layout: targetLayout, widgetId: targetWidgetId, patch }) =>
                 saveGeometryPatch(targetPageId, targetLayout, targetWidgetId, patch)
@@ -531,6 +646,57 @@ const ShapeInspector = ({
   </label>
 </div>;
 
+const PictureInspector = ({
+  busy,
+  draftVersion,
+  onChooseImage,
+  onSaveContent,
+  onSaveStyle,
+  widget
+}: {
+  busy: boolean;
+  draftVersion: number;
+  onChooseImage: () => void;
+  onSaveContent: (patch: { alt?: string; decorative?: boolean }) => void;
+  onSaveStyle: (patch: Omit<PictureStylePatch, "type">) => void;
+  widget: PictureWidget;
+}) => <>
+  <button className="button button-quiet" disabled={busy} onClick={onChooseImage} type="button">Choose image</button>
+  <div className="style-grid">
+    <label>
+      Alternative text
+      <input
+        defaultValue={widget.content.alt}
+        disabled={busy || widget.content.decorative}
+        key={`${widget.id}-alt-${draftVersion}`}
+        onBlur={(event) => {
+          if (event.currentTarget.value !== widget.content.alt) onSaveContent({ alt: event.currentTarget.value });
+        }}
+        type="text"
+      />
+    </label>
+    <label>
+      Decorative image
+      <input checked={widget.content.decorative} disabled={busy} onChange={(event) => onSaveContent({ decorative: event.currentTarget.checked })} type="checkbox" />
+    </label>
+    <label>
+      Image fit
+      <select disabled={busy} onChange={(event) => onSaveStyle({ objectFit: event.target.value as PictureWidget["style"]["objectFit"] })} value={widget.style.objectFit}>
+        <option value="cover">Cover</option>
+        <option value="contain">Contain</option>
+      </select>
+    </label>
+    <label>
+      Focal X
+      <input defaultValue={widget.style.focalPoint.x} disabled={busy} key={`${widget.id}-focal-x-${draftVersion}`} max={1} min={0} onBlur={(event) => saveBoundedStyle(event.currentTarget.value, widget.style.focalPoint.x, (x) => onSaveStyle({ focalPoint: { ...widget.style.focalPoint, x } }))} step="0.01" type="number" />
+    </label>
+    <label>
+      Focal Y
+      <input defaultValue={widget.style.focalPoint.y} disabled={busy} key={`${widget.id}-focal-y-${draftVersion}`} max={1} min={0} onBlur={(event) => saveBoundedStyle(event.currentTarget.value, widget.style.focalPoint.y, (y) => onSaveStyle({ focalPoint: { ...widget.style.focalPoint, y } }))} step="0.01" type="number" />
+    </label>
+  </div>
+</>;
+
 const saveFiniteStyle = (
   rawValue: string,
   currentValue: number,
@@ -538,6 +704,15 @@ const saveFiniteStyle = (
 ): void => {
   const value = Number(rawValue);
   if (Number.isFinite(value) && value !== currentValue) save(value);
+};
+
+const saveBoundedStyle = (
+  rawValue: string,
+  currentValue: number,
+  save: (value: number) => void
+): void => {
+  const value = Number(rawValue);
+  if (Number.isFinite(value) && value >= 0 && value <= 1 && value !== currentValue) save(value);
 };
 
 const makeWidget = ({
@@ -597,6 +772,45 @@ const makeWidget = ({
   };
 };
 
+const makePictureWidget = ({
+  asset,
+  baseCanvas,
+  layoutCanvas,
+  layout,
+  zIndex,
+  ordinal
+}: {
+  asset: ImageAsset;
+  baseCanvas: Canvas;
+  layoutCanvas: Canvas;
+  layout: LayoutName;
+  zIndex: number;
+  ordinal: number;
+}): PictureWidget => {
+  const type: NewWidgetType = "rectangle";
+  const baseGeometry = {
+    ...centredGeometry(baseCanvas, type, zIndex, ordinal),
+    width: Math.min(520, baseCanvas.width - 48),
+    height: Math.min(420, baseCanvas.minHeight - 48)
+  };
+  const layoutGeometry = {
+    ...centredGeometry(layoutCanvas, type, zIndex, ordinal),
+    width: Math.min(520, layoutCanvas.width - 48),
+    height: Math.min(420, layoutCanvas.minHeight - 48)
+  };
+  const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
+  return {
+    id: `picture-${crypto.randomUUID()}`,
+    name: `Image ${ordinal + 1}`,
+    type: "picture",
+    geometry: baseGeometry,
+    visible: true,
+    layoutOverrides,
+    content: { assetVersionId: asset.assetVersionId, alt: "", decorative: true },
+    style: { objectFit: "cover", borderRadius: 0, focalPoint: { x: 0.5, y: 0.5 } }
+  };
+};
+
 const centredGeometry = (canvas: Canvas, type: NewWidgetType, zIndex: number, ordinal: number): Geometry => {
   const cascade = (ordinal % 5) * 24;
   const width = type === "text" ? Math.min(520, canvas.width - 48) : Math.min(260, canvas.width - 48);
@@ -652,7 +866,9 @@ const api = async <Value,>(path: string, init?: RequestInit): Promise<Value> => 
   const response = await fetch(path, {
     credentials: "include",
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) }
+    ...(init?.body instanceof FormData
+      ? (init.headers ? { headers: init.headers } : {})
+      : { headers: { "content-type": "application/json", ...(init?.headers ?? {}) } })
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as { error?: string };
@@ -661,5 +877,8 @@ const api = async <Value,>(path: string, init?: RequestInit): Promise<Value> => 
   if (response.status === 204) return undefined as Value;
   return response.json() as Promise<Value>;
 };
+
+const privateAssetUrl = (asset: { assetVersionId: string }, width: number): string =>
+  `/api/media/${encodeURIComponent(asset.assetVersionId)}/${width}.webp`;
 
 const messageFor = (error: unknown): string => error instanceof Error ? error.message : "Unexpected client error";

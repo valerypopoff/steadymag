@@ -7,10 +7,6 @@ http://studio.localhost {
 		reverse_proxy app:3000
 	}
 
-	handle /assets/* {
-		reverse_proxy app:3000
-	}
-
 	handle /fonts/* {
 		reverse_proxy app:3000
 	}

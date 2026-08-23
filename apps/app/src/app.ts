@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
 import cookie from "@fastify/cookie";
+import multipart from "@fastify/multipart";
 import { Type } from "@sinclair/typebox";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
@@ -22,6 +23,7 @@ import {
   ProjectNotFoundError,
   ProjectService
 } from "./services/project-service.js";
+import { AssetService, AssetValidationError } from "./services/asset-service.js";
 
 const SESSION_COOKIE = "steadymag_session";
 const require = createRequire(import.meta.url);
@@ -71,12 +73,34 @@ const ShapeStylePatchBody = Type.Intersect([
     shape: Type.Union([Type.Literal("rectangle"), Type.Literal("ellipse")])
   }))
 ]);
+const PictureStylePatchBody = Type.Intersect([
+  Type.Object({ type: Type.Literal("picture") }),
+  Type.Partial(Type.Object({
+    objectFit: Type.Union([Type.Literal("cover"), Type.Literal("contain")]),
+    focalPoint: Type.Object({
+      x: Type.Number({ minimum: 0, maximum: 1 }),
+      y: Type.Number({ minimum: 0, maximum: 1 })
+    })
+  }), { minProperties: 1 })
+]);
 const SetWidgetStyleCommandBody = Type.Object({
   kind: Type.Literal("set-widget-style"),
   pageId: Type.String({ minLength: 1 }),
   widgetId: Type.String({ minLength: 1 }),
-  patch: Type.Union([TextStylePatchBody, ShapeStylePatchBody])
+  patch: Type.Union([TextStylePatchBody, ShapeStylePatchBody, PictureStylePatchBody])
 });
+const SetPictureContentCommandBody = Type.Intersect([
+  Type.Object({
+    kind: Type.Literal("set-picture-content"),
+    pageId: Type.String({ minLength: 1 }),
+    widgetId: Type.String({ minLength: 1 })
+  }),
+  Type.Partial(Type.Object({
+    assetVersionId: Type.String({ minLength: 1 }),
+    alt: Type.String(),
+    decorative: Type.Boolean()
+  }), { minProperties: 1 })
+]);
 const SetGeometryCommandBody = Type.Object({
   kind: Type.Literal("set-geometry"),
   pageId: Type.String({ minLength: 1 }),
@@ -90,6 +114,7 @@ const CommandsBody = Type.Object({
     CreateWidgetCommandBody,
     SetTextCommandBody,
     SetWidgetStyleCommandBody,
+    SetPictureContentCommandBody,
     SetGeometryCommandBody
   ]), { minItems: 1 })
 });
@@ -97,6 +122,7 @@ const PublishBody = Type.Object({ expectedVersion: Type.Integer({ minimum: 0 }) 
 
 export interface AppDependencies {
   auth: AuthService;
+  assets: AssetService;
   projects: ProjectService;
   sessionSecret: string;
   cookieSecure: boolean;
@@ -108,6 +134,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
   const fontAssets = await resolveFontAssets();
   const publicViewerOrigin = dependencies.publicViewerOrigin.replace(/\/+$/, "");
   await app.register(cookie, { secret: dependencies.sessionSecret });
+  await app.register(multipart, { limits: { files: 1, fileSize: 25 * 1024 * 1024 } });
 
   const getSession = async (request: FastifyRequest): Promise<SessionIdentity> => {
     const signedCookie = request.cookies[SESSION_COOKIE];
@@ -165,8 +192,10 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
 
   app.post("/api/bootstrap", { schema: { body: BootstrapBody } }, async (request, reply) => {
     const body = request.body as { email: string; password: string; workspaceName: string };
+    await dependencies.assets.ensureStorage();
     const identity = await dependencies.auth.bootstrap(body);
-    await dependencies.projects.createSeededProject(identity.workspaceId);
+    const seedAsset = await dependencies.assets.createSeedImage(identity.workspaceId, identity.userId);
+    await dependencies.projects.createSeededProject(identity.workspaceId, seedAsset.assetVersionId);
     setSession(reply, identity);
     return { identity };
   });
@@ -202,7 +231,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     const identity = await getSession(request);
     const { projectId } = request.params as { projectId: string };
     const project = await dependencies.projects.getDraft(identity.workspaceId, projectId);
-    return { project };
+    return { project, assets: await dependencies.projects.draftAssetContext(identity.workspaceId, project.draftDocument) };
   });
 
   app.post("/api/projects/:projectId/commands", { schema: { body: CommandsBody } }, async (request) => {
@@ -215,7 +244,33 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       expectedVersion: body.expectedVersion,
       commands: body.commands
     });
-    return { project };
+    return { project, assets: await dependencies.projects.draftAssetContext(identity.workspaceId, project.draftDocument) };
+  });
+
+  app.get("/api/assets/images", async (request) => {
+    const identity = await getSession(request);
+    return { assets: await dependencies.assets.listReadyAssets(identity.workspaceId) };
+  });
+
+  app.post("/api/assets/images", async (request, reply) => {
+    const identity = await getSession(request);
+    const upload = await request.file();
+    if (!upload) throw new AssetValidationError("Choose one JPEG, PNG, or WebP image to upload");
+    const asset = await dependencies.assets.uploadRasterImage({
+      workspaceId: identity.workspaceId,
+      userId: identity.userId,
+      file: upload.file
+    });
+    return reply.code(201).send({ asset: toAssetResponse(asset) });
+  });
+
+  app.get("/api/media/:assetVersionId/:width.webp", async (request, reply) => {
+    const identity = await getSession(request);
+    const { assetVersionId, width } = request.params as { assetVersionId: string; width: string };
+    const media = await dependencies.assets.getPrivateVariant(identity.workspaceId, assetVersionId, parseVariantWidth(width));
+    if (!media) return reply.code(404).send({ error: "Image variant was not found in this workspace" });
+    reply.header("cache-control", "private, no-store");
+    return reply.type("image/webp").send(media.body);
   });
 
   app.post("/api/projects/:projectId/publish", { schema: { body: PublishBody } }, async (request) => {
@@ -235,7 +290,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     const identity = await getSession(request);
     const { projectId, pageSlug } = request.params as { projectId: string; pageSlug: string };
     const layout = normalizeLayout((request.query as { layout?: string }).layout);
-    const { project, page } = await dependencies.projects.preview({
+    const { project, page, assets } = await dependencies.projects.preview({
       workspaceId: identity.workspaceId,
       projectId,
       pageSlug,
@@ -243,6 +298,8 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page,
+      assets,
+      assetUrlFor: privateAssetUrl,
       canonicalUrl: `${requestOrigin(request)}/api/preview/${projectId}/${pageSlug}`,
       language: project.draftDocument.settings.language,
       preview: true
@@ -258,6 +315,8 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page: published.page,
+      assets: published.assets,
+      assetUrlFor: publicAssetUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}`,
       language: published.revision.document.settings.language
     }));
@@ -272,17 +331,19 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
       page: published.page,
+      assets: published.assets,
+      assetUrlFor: publicAssetUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
       language: published.revision.document.settings.language
     }));
   });
 
-  app.get("/assets/:assetRef.svg", async (request, reply) => {
-    const { assetRef } = request.params as { assetRef: string };
-    if (assetRef !== "fixture-aurora") {
-      return reply.code(404).send({ error: "Unknown fixture asset" });
-    }
-    return reply.type("image/svg+xml").send(fixtureAuroraSvg());
+  app.get("/media/:assetVersionId/:width.webp", async (request, reply) => {
+    const { assetVersionId, width } = request.params as { assetVersionId: string; width: string };
+    const media = await dependencies.assets.getPublicVariant(assetVersionId, parseVariantWidth(width));
+    if (!media) return reply.code(404).send({ error: "Published image variant was not found" });
+    reply.header("cache-control", "public, max-age=31536000, immutable");
+    return reply.type("image/webp").send(media.body);
   });
 
   app.setErrorHandler((error, _request, reply) => {
@@ -301,6 +362,12 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     if (error instanceof DocumentValidationError) {
       return reply.code(400).send({ error: error.message });
     }
+    if (error instanceof AssetValidationError) {
+      return reply.code(400).send({ error: error.message });
+    }
+    if (hasMultipartLimitError(error)) {
+      return reply.code(400).send({ error: "Image upload exceeds the 25 MB limit" });
+    }
     if (hasRequestValidation(error)) {
       return reply.code(400).send({ error: "Request validation failed" });
     }
@@ -315,8 +382,31 @@ const normalizeLayout = (value: string | undefined): LayoutName => value === "mo
 
 const requestOrigin = (request: FastifyRequest): string => `${request.protocol}://${request.headers.host ?? "localhost"}`;
 
+const parseVariantWidth = (value: string): number => {
+  const width = Number(value);
+  if (!Number.isInteger(width) || width <= 0) throw new AssetValidationError("Image variant width is invalid");
+  return width;
+};
+
+const publicAssetUrl = (asset: { assetVersionId: string }, width: number): string =>
+  `/media/${encodeURIComponent(asset.assetVersionId)}/${width}.webp`;
+
+const privateAssetUrl = (asset: { assetVersionId: string }, width: number): string =>
+  `/api/media/${encodeURIComponent(asset.assetVersionId)}/${width}.webp`;
+
+const toAssetResponse = (asset: { assetVersionId: string; width: number; height: number; variants: { width: number; height: number }[] }) => ({
+  assetVersionId: asset.assetVersionId,
+  width: asset.width,
+  height: asset.height,
+  variants: asset.variants
+});
+
 const hasRequestValidation = (error: unknown): error is { validation: unknown } =>
   typeof error === "object" && error !== null && "validation" in error && Boolean(error.validation);
+
+const hasMultipartLimitError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error &&
+  (error as { code?: unknown }).code === "FST_REQ_FILE_TOO_LARGE";
 
 const resolveFontAssets = async (): Promise<Map<string, { font: (typeof fontCatalog)[number]; path: string }>> => {
   const assets = await Promise.all(fontCatalog.map(async (font) => {
@@ -329,17 +419,3 @@ const resolveFontAssets = async (): Promise<Map<string, { font: (typeof fontCata
   }));
   return new Map(assets);
 };
-
-const fixtureAuroraSvg = (): string => `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 900" role="img" aria-label="Abstract violet aurora">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#34234d"/><stop offset="0.48" stop-color="#846ecf"/><stop offset="1" stop-color="#f5a78c"/>
-    </linearGradient>
-    <filter id="blur"><feGaussianBlur stdDeviation="42"/></filter>
-  </defs>
-  <rect width="800" height="900" fill="url(#sky)"/>
-  <circle cx="155" cy="225" r="170" fill="#f8dbab" opacity=".65" filter="url(#blur)"/>
-  <circle cx="620" cy="540" r="240" fill="#5741a0" opacity=".8" filter="url(#blur)"/>
-  <path d="M0 700 C160 610 255 760 390 690 S650 610 800 730 V900 H0Z" fill="#171528" opacity=".8"/>
-</svg>`;

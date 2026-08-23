@@ -184,6 +184,62 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   expect(fontResponse.headers()["cache-control"]).toContain("immutable");
 });
 
+test("an uploaded picture stays private until publish and renders from local media afterwards", async ({ page, request }) => {
+  const alt = `Aurora study ${Date.now()}`;
+  await signIn(page);
+
+  await page.getByLabel("Add widget").getByRole("button", { name: "Image", exact: true }).click();
+  await page.getByLabel("Upload image").setInputFiles({
+    name: "aurora.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVR4nGPoKT3TU3qGAUIBADF6BzU5sDW+AAAAAElFTkSuQmCC", "base64")
+  });
+  await expect(page.getByRole("status")).toContainText("Image ready");
+  await page.getByRole("button", { name: /Use image 2 × 2/ }).first().click();
+  await expect(page.getByRole("status")).toContainText("added to the desktop layout");
+
+  const decorative = page.getByLabel("Decorative image");
+  await decorative.click();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(decorative).not.toBeChecked();
+  const altInput = page.getByLabel("Alternative text");
+  await altInput.fill(alt);
+  await altInput.blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByLabel("Image fit").selectOption("contain");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByLabel("Focal X").fill("0.25");
+  await page.getByLabel("Focal X").blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByLabel("Focal Y").fill("0.75");
+  await page.getByLabel("Focal Y").blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
+  const canvasImage = page.locator(`img[alt="${alt}"]`);
+  await expect(canvasImage).toHaveAttribute("src", /\/api\/media\/[^/]+\/2\.webp/);
+  await expect(canvasImage).toHaveCSS("object-position", "25% 75%");
+  const draftMediaPath = new URL(await canvasImage.getAttribute("src")!, "http://studio.localhost").pathname.replace("/api", "");
+  expect((await request.get(`${viewerBaseUrl}${draftMediaPath}`)).status()).toBe(404);
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const previewImage = page.frameLocator('iframe[title="Shared Viewer preview"]').locator(`img[alt="${alt}"]`);
+  await expect(previewImage).toHaveAttribute("src", /\/api\/media\/[^/]+\/2\.webp/);
+  await expect(previewImage).toHaveCSS("object-position", "25% 75%");
+
+  await page.getByRole("button", { name: "Publish revision" }).click();
+  await expect(page.getByRole("status")).toContainText("Published immutable revision");
+  const publicResponse = await request.get(`${viewerBaseUrl}/p/field-notes`);
+  const publicHtml = await publicResponse.text();
+  expect(publicHtml).toContain(alt);
+  const mediaPath = publicHtml.match(/\/media\/[^\" ]+\.webp/)?.[0];
+  expect(mediaPath).toBeDefined();
+  expect(mediaPath).not.toContain("http");
+  const publicMedia = await request.get(`${viewerBaseUrl}${mediaPath!}`);
+  expect(publicMedia.ok()).toBeTruthy();
+  expect(publicMedia.headers()["content-type"]).toContain("image/webp");
+  expect(publicMedia.headers()["cache-control"]).toContain("immutable");
+});
+
 const signIn = async (page: import("@playwright/test").Page): Promise<void> => {
   await page.goto("/");
   await page.getByLabel("Email").fill(email!);

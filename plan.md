@@ -1277,8 +1277,9 @@ Escape cancellation, non-100%-zoom drag/nudge/resize/rotate, Preview DOM
 geometry, published Viewer geometry, publish immutability, and stale-draft
 recovery. The full P0.4 design surface remains intentionally unfinished:
 multi-selection, marquee, snapping, guides, alignment, groups, locks, z-order,
-delete, duplicate, assets, typography, and motion are not implied by this
-completion.
+delete, duplicate, the asset lifecycle, and motion are not implied by this
+completion. Basic Text/Shape authoring and the bundled local-font catalogue are
+instead completed by 6.3 below.
 
 **Implementation order:** expand the pure command/geometry tests → implement
 the pointer/coordinate utilities → render `CanvasEditor` and its overlay using
@@ -1414,6 +1415,170 @@ separate increments.
 image builds, and all four credentialed browser cases passed on a fresh,
 isolated port-8081 Compose stack. The stack and its disposable PostgreSQL volume
 were then removed; the ordinary local stack was not modified.
+
+### 6.4 Next implementation increment — self-hosted raster images and Picture authoring
+
+**Implementation status (2026-08-23): complete.** The P0 design gate now has a
+real self-hosted raster-image seam: an owner can place local, cropped imagery
+behind text and shapes without an external media host. The remaining P0 design
+work is intentionally separate—responsive visual overrides, layers, richer
+styling, SVG, motion, and general asset-library operations should not be folded
+into this bounded media foundation.
+
+**Target outcome:** an authenticated owner can upload one safe raster image,
+choose it from a compact workspace tray, place it as a Picture widget, set
+accessible alt/decorative treatment, `cover`/`contain`, and focal point, then
+see the same locally served image in Canvas, Preview, and an immutable public
+revision. Image bytes live in the client instance's S3-compatible store; neither
+the editor nor a visitor contacts an external media host. A draft-only image is
+not publicly retrievable, and a published revision continues to reference the
+exact image version it published.
+
+**Delivered contract:** document schema v2 migrates the former Picture
+reference to an immutable asset-version ID and persists focal coordinates. The
+App normalizes accepted JPEG/PNG/WebP uploads to WebP and records generated
+variants in PostgreSQL, while SeaweedFS is the Compose S3 default. Studio has a
+workspace image tray and explicit Picture controls; the shared renderer receives
+an asset context plus a trust-specific URL resolver rather than acquiring media
+itself. Draft variants are workspace-authenticated, public variants require a
+published-revision reference, and each public revision snapshots its manifest.
+Non-decorative Pictures must have non-whitespace alternative text at publish
+time, while incomplete drafts remain editable.
+
+**Build only this surface:**
+
+1. **Versioned Picture reference and document migration.** Move the provisional
+   `PictureWidget.content.assetRef` field to a stable `assetVersionId`, and add
+   `style.focalPoint: { x, y }` with both values constrained to `[0, 1]`.
+   Keep `alt`, `decorative`, `objectFit`, and radius; do not add arbitrary CSS,
+   crop masks, filters, links, video, or SVG in this increment. Bump the
+   document schema version and add a pure, idempotent migration before document
+   validation/rendering. The seeded aurora must become a real managed seed asset
+   created by the local seed/bootstrap path; remove the special-case fixture
+   asset endpoint rather than retaining a parallel asset system. A missing or
+   inaccessible legacy reference renders a safe, labelled editor placeholder
+   and makes publishing fail with a precise asset error; it must never become a
+   blind public URL.
+
+2. **Small relational asset catalogue.** Add PostgreSQL metadata tables for a
+   logical workspace asset, its immutable versions, generated variants, and the
+   `(project_revision_id, asset_version_id)` publication references. An asset
+   version records workspace ownership, its random stable ID, normalized MIME
+   type, byte size, pixel dimensions, SHA-256 of the accepted normalized source,
+   S3 object keys, readiness state, and creation time. `project_revisions` keeps
+   an asset manifest snapshot with the image dimensions and variant IDs used by
+   that revision, while the join rows make public-media authorization efficient
+   and explicit. Physical objects may deduplicate by content hash *within a
+   workspace*, but IDs and object keys must never allow cross-workspace media
+   discovery. No replace-in-place, deletion, usage-count UI, original download,
+   or asset-library folders yet; retaining an unused upload is safer than
+   implementing premature garbage collection.
+
+3. **One storage interface, local S3 default.** Add a narrow App-owned adapter
+   with `put`, `get`, cleanup `remove`, and idempotent bucket setup.
+   It receives endpoint, region, bucket, credentials, and path-style settings
+   from documented environment variables and uses the S3 API rather than local
+   filesystem paths. Extend Compose with one persistent, single-node SeaweedFS
+   S3 service and a dedicated `media-data` volume; App waits for the bucket to
+   be available on readiness, not by silently falling back to disk. An
+   operator-provided S3-compatible endpoint remains equally supported. Keep all
+   media work in the App process for this bounded upload flow—do not introduce
+   pg-boss, Redis, a worker service, Kubernetes configuration, CDN setup, or a
+   background garbage collector yet.
+
+4. **Safe raster ingestion and deterministic variants.** Provide an
+   authenticated multipart endpoint accepting one JPEG, PNG, or WebP file up to
+   a documented bounded size and pixel count. Stream to a private temporary
+   file; identify the image from decoded bytes rather than the
+   filename or supplied MIME type; reject truncated, animated, oversized, or
+   unsupported inputs. Normalize orientation and strip metadata, then generate
+   a small WebP set (640, 1280, and 1920 CSS-pixel maxima, never upscaled) with
+   `sharp` before marking the version ready. Write objects under a
+   workspace/version-scoped S3 key and clean partial objects on every failure.
+   This explicit upload-time work is bounded and keeps the first release
+   immediately previewable. SVG requires a separate sanitizer/threat-model
+   increment; GIF/animation, AVIF, HEIC, video ingest, transcodes, AI
+   processing, and on-demand derivative jobs remain out of scope.
+
+5. **Draft/public media resolution without renderer drift.** Extend the shared
+   renderer input with a serializable asset-render context derived from the
+   draft or immutable revision manifest. The renderer emits the same Picture
+   markup, `srcset`, intrinsic dimensions, `sizes` based on resolved widget
+   width, `object-fit`, and `object-position` on Canvas, Preview, and public
+   Viewer; only the supplied URL resolver differs by trust context. Authenticated
+   Canvas/Preview URLs use an App `/api/media/...` route that verifies workspace
+   ownership. Public `/media/...` URLs stream only a generated WebP variant when
+   the asset-version has a published-revision reference. Give public variants an
+   immutable cache policy keyed by the version/variant ID; never expose a private
+   original, use a live mutable "current asset" URL, or let the Studio emit its
+   own image renderer. Caddy proxies both media route families to App.
+
+6. **Typed authoring flow.** Add explicit `create-widget` defaults for a
+   Picture only after the owner selects a ready asset. Add a narrow
+   `set-picture-content` command for `assetVersionId`, alt text, and decorative
+   state, plus a discriminated Picture style patch for `objectFit` and focal
+   point. The document-model validates structural ranges; the project/asset
+   service validates that every referenced version is ready and belongs to the
+   workspace before the expected-version save proceeds. In Studio, an **Image**
+   toolbar action opens a compact upload/select tray, shows upload/error state,
+   and only creates/selects the Picture after the authoritative command result.
+   The inspector has alt/decorative controls, fit, and two focal-point numeric
+   controls in this increment. It may use the existing geometry handles to
+   compose the image, but does not gain a visual cropper, drag-to-reposition
+   interaction, bulk upload, or a general media manager.
+
+7. **Publish and access invariants.** Before the existing publish transaction
+   creates a revision, resolve every Picture reference against the owner
+   workspace and require a `ready` asset version; build the immutable manifest
+   and revision-reference rows in that same PostgreSQL transaction. A later
+   upload cannot change the image used by an earlier revision, and a draft asset
+   cannot leak merely because its opaque ID is guessed. Unpublish/delete and
+   revision-history operations are not built here, so no asset object is removed
+   during this increment. The existing font asset route remains independent;
+   it is not migrated into the image store as incidental work.
+
+**Data and runtime seams:**
+
+| Seam | Responsibility |
+|---|---|
+| `packages/document-model` | Schema-v2 migration, typed Picture content/style commands, focal-point bounds, and structural no-op detection. It does not query storage or make ownership decisions. |
+| `apps/app` asset service/repository | Multipart intake, decode/hash/variant processing, S3 keys, ownership/readiness checks, revision manifest/references, and authenticated/public streaming routes. |
+| `packages/renderer` | One Picture element and CSS interpretation from a supplied immutable asset context; no database lookup and no host-specific image logic. |
+| `apps/studio` | Upload/select tray, explicit Picture creation, accessible metadata controls, and the existing FIFO save/conflict boundary. |
+| PostgreSQL + SeaweedFS + Caddy | Durable metadata and revision references, same-VM S3-compatible object storage, and proxying of authenticated/public media while keeping originals private. |
+
+**Proof requirements:** unit-test the schema migration and commands; fake the
+storage adapter to prove cleanup and workspace isolation; verify decoder-based
+type rejection, byte/pixel limits, normalized metadata, derivative dimensions,
+and no-op suppression. Integration tests must show that an unauthenticated
+draft-media request is denied, a different workspace cannot read or attach the
+version, and public media remains denied until a successful publish. After
+publish, assert the public HTML has the expected local `srcset`, the WebP route
+returns its immutable cache header, and the revision manifest still resolves
+the original version after a newer image is uploaded. The isolated Compose
+browser proof must upload a fixture JPEG/PNG, make a cover-cropped overlapping
+Picture, set accessible alt/focal values, publish it, compare Canvas/Preview/
+Viewer geometry and media URLs, and confirm that no external media request was
+made.
+
+**Exit evidence:** a fresh per-client Compose instance can bootstrap, upload an
+image into its local SeaweedFS volume, arrange it behind overlapping locally
+served typography and shapes, deliberately use a different Mobile geometry,
+publish, restart App/PostgreSQL/SeaweedFS, and still render the same public
+revision with the correct image and no visitor-visible original. That advances
+P0.6 and P0.7 and removes the largest remaining media blocker in the P0 design
+gate, while leaving responsive visual overrides, layers, SVG, richer styling,
+motion, and general asset-library operations as separate testable increments.
+
+**Verified completion (2026-08-23):** the document migration/command and asset
+service tests cover normalized variants, EXIF dimensions, cleanup after metadata
+failure (including an ambiguous post-write failure), workspace lookup rejection,
+publish-time accessible text, and public-before-publish denial. The
+credentialed isolated Compose browser proof covers upload, typed Picture
+creation, alt/decorative state, fit/focal values, private Canvas/Preview media,
+public immutable variant delivery, and the established freeform/publish cases.
+After the proof published an uploaded variant, restarting its App container
+still returned the public WebP with `public, max-age=31536000, immutable`.
 
 ## 7. Deliberate early exclusions
 

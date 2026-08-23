@@ -1,7 +1,7 @@
 import type { ProjectDocument } from "@steadymag/document-model";
 
-export const createFieldNotesDocument = (): ProjectDocument => ({
-  schemaVersion: 1,
+export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"): ProjectDocument => ({
+  schemaVersion: 2,
   id: "project-field-notes",
   name: "Field Notes",
   slug: "field-notes",
@@ -27,8 +27,8 @@ export const createFieldNotesDocument = (): ProjectDocument => ({
           layoutOverrides: {
             mobile: { x: 74, y: 310, width: 276, height: 326, rotation: 3 }
           },
-          content: { assetRef: "fixture-aurora", alt: "Abstract violet aurora over a field", decorative: false },
-          style: { objectFit: "cover", borderRadius: 160 }
+          content: { assetVersionId: seedAssetVersionId, alt: "Abstract violet aurora over a field", decorative: false },
+          style: { objectFit: "cover", borderRadius: 160, focalPoint: { x: 0.5, y: 0.5 } }
         },
         {
           id: "home-orb",

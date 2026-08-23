@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import type { ProjectDocument } from "@steadymag/document-model";
+import type { AssetManifest, ProjectDocument } from "@steadymag/document-model";
 
 import {
   DraftConflictError,
+  type AssetManifestResolver,
   type ProjectRecord,
   type ProjectRepository,
   ProjectService,
@@ -51,7 +52,8 @@ class InMemoryProjectRepository implements ProjectRepository {
     expectedVersion: number;
     createdByUserId: string;
     document: ProjectDocument;
-    assetManifest: Record<string, unknown>;
+    assetManifest: AssetManifest;
+    assetVersionIds: string[];
     metadata: Record<string, unknown>;
   }): Promise<PublishedRevisionRecord | null> {
     const current = await this.get(input.workspaceId, input.projectId);
@@ -64,6 +66,7 @@ class InMemoryProjectRepository implements ProjectRepository {
       projectSlug: current.slug,
       document: clone(input.document),
       revisionNumber: [...this.revisions.values()].filter((candidate) => candidate.projectId === current.id).length + 1,
+      assetManifest: clone(input.assetManifest),
       metadata: clone(input.metadata)
     };
     this.revisions.set(revision.id, clone(revision));
@@ -83,7 +86,7 @@ class InMemoryProjectRepository implements ProjectRepository {
 
 describe("ProjectService", () => {
   it("keeps a published revision stable after later draft edits", async () => {
-    const service = new ProjectService(new InMemoryProjectRepository());
+    const service = createProjectService();
     const project = await service.createSeededProject("workspace-1");
 
     const saved = await service.saveCommands({
@@ -111,8 +114,61 @@ describe("ProjectService", () => {
     expect(title?.type === "text" ? title.content.text : undefined).toBe("Published title");
   });
 
+  it("keeps the published image manifest when the draft points at a newer asset version", async () => {
+    const service = createProjectService();
+    const project = await service.createSeededProject("workspace-1", "asset-version-one");
+    await service.publish({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      expectedVersion: project.draftVersion,
+      createdByUserId: "owner-1"
+    });
+
+    const saved = await service.saveCommands({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      expectedVersion: project.draftVersion,
+      commands: [{
+        kind: "set-picture-content",
+        pageId: "page-index",
+        widgetId: "home-field",
+        assetVersionId: "asset-version-two"
+      }]
+    });
+    const draftImage = saved.draftDocument.pages[0]!.widgets.find((widget) => widget.id === "home-field");
+    const live = await service.resolvePublished({ projectSlug: project.slug, pageSlug: "index", layout: "desktop" });
+
+    expect(draftImage?.type === "picture" ? draftImage.content.assetVersionId : undefined).toBe("asset-version-two");
+    expect(live.assets["asset-version-one"]).toBeDefined();
+    expect(live.assets["asset-version-two"]).toBeUndefined();
+  });
+
+  it("requires alternative text before a non-decorative Picture can publish", async () => {
+    const service = createProjectService();
+    const project = await service.createSeededProject("workspace-1");
+    const saved = await service.saveCommands({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      expectedVersion: project.draftVersion,
+      commands: [{
+        kind: "set-picture-content",
+        pageId: "page-index",
+        widgetId: "home-field",
+        alt: "",
+        decorative: false
+      }]
+    });
+
+    await expect(service.publish({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      expectedVersion: saved.draftVersion,
+      createdByUserId: "owner-1"
+    })).rejects.toThrow("Picture home-field needs alternative text or must be decorative before publishing");
+  });
+
   it("rejects a stale command batch with the current draft version", async () => {
-    const service = new ProjectService(new InMemoryProjectRepository());
+    const service = createProjectService();
     const project = await service.createSeededProject("workspace-1");
     await service.saveCommands({
       workspaceId: "workspace-1",
@@ -133,7 +189,7 @@ describe("ProjectService", () => {
   });
 
   it("does not create a new draft version for a no-op geometry command", async () => {
-    const service = new ProjectService(new InMemoryProjectRepository());
+    const service = createProjectService();
     const project = await service.createSeededProject("workspace-1");
 
     const saved = await service.saveCommands({
@@ -153,7 +209,7 @@ describe("ProjectService", () => {
   });
 
   it("does not create a new draft version for a no-op visual style command", async () => {
-    const service = new ProjectService(new InMemoryProjectRepository());
+    const service = createProjectService();
     const project = await service.createSeededProject("workspace-1");
 
     const saved = await service.saveCommands({
@@ -171,5 +227,27 @@ describe("ProjectService", () => {
     expect(saved.draftVersion).toBe(0);
   });
 });
+
+const createProjectService = (): ProjectService =>
+  new ProjectService(new InMemoryProjectRepository(), testAssetManifestResolver);
+
+const testAssetManifestResolver: AssetManifestResolver = {
+  async buildManifest(_workspaceId, document) {
+    const assetVersionIds = new Set<string>();
+    for (const page of document.pages) {
+      for (const widget of page.widgets) {
+        if (widget.type === "picture") assetVersionIds.add(widget.content.assetVersionId);
+      }
+    }
+    return {
+      images: [...assetVersionIds].map((assetVersionId) => ({
+        assetVersionId,
+        width: 800,
+        height: 900,
+        variants: [{ width: 640, height: 720 }, { width: 800, height: 900 }]
+      }))
+    };
+  }
+};
 
 const clone = <Value>(value: Value): Value => structuredClone(value);

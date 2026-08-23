@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ProjectDocument } from "./types.js";
-import { applyCommands, DocumentValidationError, resolvePage, validateProjectDocument } from "./index.js";
+import { applyCommands, DocumentValidationError, migrateProjectDocument, resolvePage, validateProjectDocument } from "./index.js";
 
 describe("project document resolution", () => {
   it("uses sparse mobile geometry without changing shared text", () => {
@@ -28,7 +28,8 @@ describe("project document resolution", () => {
       "home-field",
       "home-orb",
       "home-title",
-      "home-note"
+      "home-note",
+      "home-image"
     ]);
   });
 
@@ -185,6 +186,48 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Shape fill must be a hexadecimal colour"));
   });
 
+  it("migrates legacy Picture references and validates typed Picture commands", () => {
+    const legacy = structuredClone(createDocument()) as unknown as {
+      schemaVersion: number;
+      pages: { widgets: { id: string; type: string; content: Record<string, unknown>; style: Record<string, unknown> }[] }[];
+    };
+    legacy.schemaVersion = 1;
+    const legacyPicture = legacy.pages[0]!.widgets.find((widget) => widget.id === "home-image")!;
+    legacyPicture.content = { assetRef: "legacy-asset", alt: "Legacy", decorative: false };
+    delete legacyPicture.style.focalPoint;
+
+    const migrated = migrateProjectDocument(legacy);
+    validateProjectDocument(migrated);
+    expect(migrated.pages[0]!.widgets.find((widget) => widget.id === "home-image")).toMatchObject({
+      content: { assetVersionId: "legacy-asset" },
+      style: { focalPoint: { x: 0.5, y: 0.5 } }
+    });
+
+    const changed = applyCommands(migrated, [{
+      kind: "set-picture-content",
+      pageId: "page-index",
+      widgetId: "home-image",
+      assetVersionId: "replacement-image",
+      alt: "A changed image",
+      decorative: false
+    }, {
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-image",
+      patch: { type: "picture", objectFit: "contain", focalPoint: { x: 0.2, y: 0.8 } }
+    }]);
+    expect(changed.pages[0]!.widgets.find((widget) => widget.id === "home-image")).toMatchObject({
+      content: { assetVersionId: "replacement-image", alt: "A changed image", decorative: false },
+      style: { objectFit: "contain", focalPoint: { x: 0.2, y: 0.8 } }
+    });
+    expect(() => applyCommands(migrated, [{
+      kind: "set-widget-style",
+      pageId: "page-index",
+      widgetId: "home-image",
+      patch: { type: "picture", focalPoint: { x: 2, y: 0.5 } }
+    }])).toThrow(new DocumentValidationError("Picture focal point values must be between 0 and 1"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;
@@ -197,7 +240,7 @@ describe("project document resolution", () => {
 });
 
 const createDocument = (): ProjectDocument => ({
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: "project-1",
   name: "Fixture",
   slug: "fixture",
@@ -231,6 +274,12 @@ const createDocument = (): ProjectDocument => ({
         geometry: { x: 0, y: 0, width: 100, height: 100, rotation: 0, zIndex: 4, opacity: 1 },
         content: { text: "Note", tag: "p", language: "en" },
         style: { color: "#000", fontFamily: "serif", fontSize: 16, lineHeight: 1, letterSpacing: 0, fontWeight: 400 }
+      },
+      {
+        id: "home-image", name: "Image", type: "picture", visible: true, layoutOverrides: {},
+        geometry: { x: 0, y: 0, width: 100, height: 100, rotation: 0, zIndex: 5, opacity: 1 },
+        content: { assetVersionId: "image-1", alt: "Image", decorative: false },
+        style: { objectFit: "cover", borderRadius: 0, focalPoint: { x: 0.5, y: 0.5 } }
       }
     ]
   }]

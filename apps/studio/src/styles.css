@@ -48,6 +48,11 @@ textarea { min-height: 100px; resize: vertical; }
 .surface-switch button.is-active { background: #29283a; color: #fff; }
 .zoom-controls span { min-width: 48px; color: #5e5d69; font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .canvas-layout-label { margin-left: auto; color: #676675; font-size: 12px; text-transform: capitalize; }
+.asset-tray { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 18px; border-bottom: 1px solid #bebbb2; background: #f8f7f2; }
+.asset-tray p { margin: 3px 0 0; color: #676675; font-size: 12px; }
+.asset-tray .button input { display: none; }
+.asset-tray-list { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: 8px; }
+.asset-tray-list button { border: 1px solid #cbc8bf; border-radius: 6px; background: #fff; color: #393946; padding: 8px 10px; font-size: 12px; }
 
 .canvas-editor-shell { flex: 1; min-height: 0; overflow: auto; padding: 30px; }
 .canvas-editor-viewport { min-width: max-content; min-height: 100%; display: grid; place-items: start center; }

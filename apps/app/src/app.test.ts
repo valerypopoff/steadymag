@@ -5,6 +5,7 @@ import type { ProjectService } from "./services/project-service.js";
 import { createApp } from "./app.js";
 import { createFieldNotesDocument } from "@steadymag/test-fixtures";
 import type { ProjectCommand } from "@steadymag/document-model";
+import type { AssetService } from "./services/asset-service.js";
 
 const identity: SessionIdentity = {
   userId: "owner-1",
@@ -21,7 +22,13 @@ describe("App command request validation", () => {
         login: async () => identity,
         getIdentity: async (userId: string) => userId === identity.userId ? identity : null
       } as unknown as AuthService,
+      assets: {
+        listReadyAssets: async () => [],
+        getPrivateVariant: async () => null,
+        getPublicVariant: async () => null
+      } as unknown as AssetService,
       projects: {
+        draftAssetContext: async () => ({}),
         saveCommands: async (input: { commands: ProjectCommand[] }) => {
           receivedCommands = input.commands;
           return { id: "project-1", draftVersion: 1 };

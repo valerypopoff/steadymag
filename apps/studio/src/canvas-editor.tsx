@@ -10,13 +10,14 @@ import {
 } from "react";
 
 import {
+  type AssetRenderContext,
   type Geometry,
   type GeometryPatch,
   type LayoutName,
   type ResolvedPage,
   type ResolvedWidget
 } from "@steadymag/document-model";
-import { ViewerPage, viewerPageCss } from "@steadymag/renderer/viewer-page";
+import { type AssetUrlFor, ViewerPage, viewerPageCss } from "@steadymag/renderer/viewer-page";
 
 import {
   canvasPointFromClient,
@@ -30,6 +31,8 @@ import {
 } from "./canvas-geometry.js";
 
 export interface CanvasEditorProps {
+  assets: AssetRenderContext;
+  assetUrlFor: AssetUrlFor;
   page: ResolvedPage;
   selectedWidgetId: string | null;
   zoom: number;
@@ -68,6 +71,8 @@ const resizeHandles: readonly ResizeHandle[] = [
 ];
 
 export const CanvasEditor = ({
+  assets,
+  assetUrlFor,
   page,
   selectedWidgetId,
   zoom,
@@ -276,7 +281,7 @@ export const CanvasEditor = ({
               transform: `scale(${zoom})`
             }}
           >
-            <ViewerPage page={renderedPage} className="canvas-editor-viewer" />
+            <ViewerPage assetUrlFor={assetUrlFor} assets={assets} className="canvas-editor-viewer" page={renderedPage} />
             <div
               aria-busy={disabled || isCommitting || gesture !== null}
               aria-label="Freeform canvas"
