@@ -1,0 +1,107 @@
+import type { CSSProperties, ReactElement } from "react";
+
+import type { ResolvedPage, ResolvedWidget } from "@steadymag/document-model";
+
+export interface ViewerPageProps {
+  page: ResolvedPage;
+  className?: string;
+}
+
+export const viewerCss = `
+  .sm-viewer, .sm-viewer *, .sm-viewer *::before, .sm-viewer *::after { box-sizing: border-box; }
+  .sm-viewer { min-height: 100vh; overflow-x: auto; color: #20212c; font-family: Arial, sans-serif; }
+  .sm-canvas { isolation: isolate; margin: 0 auto; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: hidden; }
+  .sm-widget { position: absolute; transform-origin: center; }
+  .sm-text { margin: 0; white-space: pre-wrap; }
+  .sm-picture { display: block; width: 100%; height: 100%; margin: 0; }
+  .sm-picture img { width: 100%; height: 100%; object-fit: var(--sm-object-fit); }
+`;
+
+export const viewerDocumentCss = `
+  html, body { min-height: 100%; margin: 0; }
+  ${viewerCss}
+`;
+
+export const ViewerPage = ({ page, className }: ViewerPageProps): ReactElement => {
+  const style = {
+    "--sm-canvas-width": `${page.canvas.width}px`,
+    "--sm-canvas-height": `${page.canvas.minHeight}px`,
+    "--sm-canvas-background": page.canvas.background
+  } as CSSProperties;
+
+  return (
+    <main className={["sm-viewer", className].filter(Boolean).join(" ")} data-layout={page.layout}>
+      <section aria-label={page.title} className="sm-canvas" style={style}>
+        {page.widgets.map((widget) => <Widget key={widget.id} widget={widget} />)}
+      </section>
+    </main>
+  );
+};
+
+const Widget = ({ widget }: { widget: ResolvedWidget }): ReactElement => {
+  const style = {
+    left: `${widget.geometry.x}px`,
+    top: `${widget.geometry.y}px`,
+    width: `${widget.geometry.width}px`,
+    height: `${widget.geometry.height}px`,
+    zIndex: widget.geometry.zIndex,
+    opacity: widget.geometry.opacity,
+    transform: `rotate(${widget.geometry.rotation}deg)`
+  } as CSSProperties;
+
+  if (widget.type === "text") {
+    const Tag = widget.content.tag;
+    return (
+      <Tag
+        className="sm-widget sm-text"
+        data-widget-id={widget.id}
+        lang={widget.content.language}
+        style={{
+          ...style,
+          color: widget.style.color,
+          fontFamily: widget.style.fontFamily,
+          fontSize: `${widget.style.fontSize}px`,
+          fontWeight: widget.style.fontWeight,
+          lineHeight: widget.style.lineHeight,
+          letterSpacing: `${widget.style.letterSpacing}px`
+        }}
+      >
+        {widget.content.text}
+      </Tag>
+    );
+  }
+
+  if (widget.type === "shape") {
+    return (
+      <div
+        aria-hidden="true"
+        className="sm-widget"
+        data-widget-id={widget.id}
+        style={{
+          ...style,
+          background: widget.style.fill,
+          borderRadius: widget.content.shape === "ellipse" ? "50%" : `${widget.style.borderRadius}px`
+        }}
+      />
+    );
+  }
+
+  return (
+    <figure
+      className="sm-widget sm-picture"
+      data-widget-id={widget.id}
+      style={{
+        ...style,
+        borderRadius: `${widget.style.borderRadius}px`,
+        overflow: "hidden",
+        "--sm-object-fit": widget.style.objectFit
+      } as CSSProperties}
+    >
+      <img
+        alt={widget.content.decorative ? "" : widget.content.alt}
+        aria-hidden={widget.content.decorative || undefined}
+        src={`/assets/${encodeURIComponent(widget.content.assetRef)}.svg`}
+      />
+    </figure>
+  );
+};

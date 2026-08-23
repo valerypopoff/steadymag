@@ -1,0 +1,23 @@
+{
+  "name": "@steadymag/studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev": "vite --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@steadymag/document-model": "workspace:*",
+    "@steadymag/renderer": "workspace:*",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.4.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

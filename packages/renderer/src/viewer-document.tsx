@@ -1,0 +1,41 @@
+import { renderToStaticMarkup } from "react-dom/server";
+
+import type { ResolvedPage } from "@steadymag/document-model";
+
+import { ViewerPage, viewerDocumentCss } from "./viewer-page.js";
+
+export interface ViewerDocumentOptions {
+  page: ResolvedPage;
+  canonicalUrl: string;
+  language?: string;
+  preview?: boolean;
+}
+
+export const renderViewerDocument = ({
+  page,
+  canonicalUrl,
+  language = "en",
+  preview = false
+}: ViewerDocumentOptions): string => {
+  const previewMeta = preview ? '<meta name="robots" content="noindex, nofollow">' : "";
+  const pageMarkup = renderToStaticMarkup(<ViewerPage page={page} />);
+
+  return `<!doctype html>
+<html lang="${escapeHtml(language)}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>${escapeHtml(page.metadata.title)}</title>
+    <meta name="description" content="${escapeHtml(page.metadata.description)}">
+    <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
+    ${previewMeta}
+    <style>${viewerDocumentCss}</style>
+  </head>
+  <body data-steadymag-viewer="true" data-preview="${preview}">
+    ${pageMarkup}
+  </body>
+</html>`;
+};
+
+const escapeHtml = (value: string): string =>
+  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");

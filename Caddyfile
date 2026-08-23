@@ -1,0 +1,26 @@
+{
+	auto_https off
+}
+
+http://studio.localhost {
+	handle /api/* {
+		reverse_proxy app:3000
+	}
+
+	handle /assets/* {
+		reverse_proxy app:3000
+	}
+
+	handle /health {
+		reverse_proxy app:3000
+	}
+
+	reverse_proxy studio:80
+}
+
+http://viewer.localhost {
+	@control_plane path /api/* /health
+	respond @control_plane 404
+
+	reverse_proxy app:3000
+}

@@ -1,0 +1,151 @@
+import { randomUUID } from "node:crypto";
+
+import { and, asc, eq, sql } from "drizzle-orm";
+
+import type { ProjectDocument } from "@steadymag/document-model";
+
+import type { Database } from "./client.js";
+import { projectRevisions, projects } from "./schema.js";
+import type { ProjectRecord, ProjectRepository, PublishedRevisionRecord } from "../services/project-service.js";
+
+export class PostgresProjectRepository implements ProjectRepository {
+  public constructor(private readonly database: Database["db"]) {}
+
+  public async create(project: ProjectRecord): Promise<ProjectRecord> {
+    const [created] = await this.database.insert(projects).values({
+      id: project.id,
+      workspaceId: project.workspaceId,
+      name: project.name,
+      slug: project.slug,
+      draftDocument: project.draftDocument,
+      draftVersion: project.draftVersion,
+      publishedRevisionId: project.publishedRevisionId
+    }).returning();
+    if (!created) {
+      throw new Error("Project insert returned no row");
+    }
+    return toProjectRecord(created);
+  }
+
+  public async list(workspaceId: string): Promise<ProjectRecord[]> {
+    const rows = await this.database.select().from(projects)
+      .where(eq(projects.workspaceId, workspaceId))
+      .orderBy(asc(projects.updatedAt));
+    return rows.map(toProjectRecord);
+  }
+
+  public async get(workspaceId: string, projectId: string): Promise<ProjectRecord | null> {
+    const [row] = await this.database.select().from(projects)
+      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.id, projectId)))
+      .limit(1);
+    return row ? toProjectRecord(row) : null;
+  }
+
+  public async saveDraftIfVersion(input: {
+    workspaceId: string;
+    projectId: string;
+    expectedVersion: number;
+    document: ProjectDocument;
+  }): Promise<ProjectRecord | null> {
+    const [row] = await this.database.update(projects).set({
+      draftDocument: input.document,
+      draftVersion: input.expectedVersion + 1,
+      updatedAt: new Date()
+    }).where(and(
+      eq(projects.workspaceId, input.workspaceId),
+      eq(projects.id, input.projectId),
+      eq(projects.draftVersion, input.expectedVersion)
+    )).returning();
+    return row ? toProjectRecord(row) : null;
+  }
+
+  public async publishIfVersion(input: {
+    workspaceId: string;
+    projectId: string;
+    expectedVersion: number;
+    createdByUserId: string;
+    document: ProjectDocument;
+    assetManifest: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+  }): Promise<PublishedRevisionRecord | null> {
+    return this.database.transaction(async (transaction) => {
+      await transaction.execute(sql`
+        SELECT id FROM projects
+        WHERE id = ${input.projectId} AND workspace_id = ${input.workspaceId}
+        FOR UPDATE
+      `);
+      const [current] = await transaction.select().from(projects).where(and(
+        eq(projects.workspaceId, input.workspaceId),
+        eq(projects.id, input.projectId)
+      )).limit(1);
+      if (!current || current.draftVersion !== input.expectedVersion) {
+        return null;
+      }
+
+      const [revisionCount] = await transaction.select({
+        latest: sql<number>`coalesce(max(${projectRevisions.revisionNumber}), 0)`
+      }).from(projectRevisions).where(eq(projectRevisions.projectId, input.projectId));
+      const revisionNumber = (revisionCount?.latest ?? 0) + 1;
+      const revisionId = randomUUID();
+
+      await transaction.insert(projectRevisions).values({
+        id: revisionId,
+        projectId: input.projectId,
+        revisionNumber,
+        document: input.document,
+        assetManifest: input.assetManifest,
+        metadata: input.metadata,
+        createdByUserId: input.createdByUserId
+      });
+      await transaction.update(projects).set({
+        publishedRevisionId: revisionId,
+        updatedAt: new Date()
+      }).where(eq(projects.id, input.projectId));
+
+      return {
+        id: revisionId,
+        projectId: input.projectId,
+        projectSlug: current.slug,
+        document: input.document,
+        revisionNumber,
+        metadata: input.metadata
+      };
+    });
+  }
+
+  public async getPublished(projectSlug: string): Promise<PublishedRevisionRecord | null> {
+    const [row] = await this.database.select({
+      projectId: projects.id,
+      projectSlug: projects.slug,
+      revisionId: projectRevisions.id,
+      revisionNumber: projectRevisions.revisionNumber,
+      document: projectRevisions.document,
+      metadata: projectRevisions.metadata
+    }).from(projects).innerJoin(
+      projectRevisions,
+      eq(projects.publishedRevisionId, projectRevisions.id)
+    ).where(eq(projects.slug, projectSlug)).limit(1);
+
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.revisionId,
+      projectId: row.projectId,
+      projectSlug: row.projectSlug,
+      document: row.document as ProjectDocument,
+      revisionNumber: row.revisionNumber,
+      metadata: row.metadata as Record<string, unknown>
+    };
+  }
+}
+
+const toProjectRecord = (row: typeof projects.$inferSelect): ProjectRecord => ({
+  id: row.id,
+  workspaceId: row.workspaceId,
+  name: row.name,
+  slug: row.slug,
+  draftDocument: row.draftDocument as ProjectDocument,
+  draftVersion: row.draftVersion,
+  publishedRevisionId: row.publishedRevisionId
+});

@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-steadymag}
+      POSTGRES_USER: ${POSTGRES_USER:-steadymag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-steadymag-development-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  app:
+    build:
+      context: .
+      dockerfile: apps/app/Dockerfile
+    environment:
+      NODE_ENV: production
+      APP_PORT: 3000
+      DATABASE_URL: ${DATABASE_URL:-postgres://steadymag:steadymag-development-only@postgres:5432/steadymag}
+      SESSION_SECRET: ${SESSION_SECRET:-development-only-change-me}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PUBLIC_VIEWER_ORIGIN: ${PUBLIC_VIEWER_ORIGIN:-http://viewer.localhost}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  studio:
+    build:
+      context: .
+      dockerfile: apps/studio/Dockerfile
+    depends_on:
+      app:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2.10-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      app:
+        condition: service_healthy
+      studio:
+        condition: service_started
+
+volumes:
+  postgres-data:
