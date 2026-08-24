@@ -6,7 +6,9 @@
   "packageManager": "pnpm@10.10.0",
   "scripts": {
     "build": "pnpm -r build",
-    "dev": "pnpm --parallel --filter @steadymag/app --filter @steadymag/studio dev",
+    "dev": "node --env-file-if-exists=.env.development scripts/dev.mjs",
+    "dev:services": "docker compose -p steadymag-dev -f compose.dev.yaml up -d --wait",
+    "dev:stop": "docker compose -p steadymag-dev -f compose.dev.yaml down",
     "test": "pnpm -r test",
     "test:unit": "vitest run --config vitest.config.ts",
     "test:e2e": "playwright test",

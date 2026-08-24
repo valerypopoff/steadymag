@@ -341,9 +341,12 @@ projects.  The dashboard needs thumbnails, modified/published timestamps,
 search, and a clearly separate draft versus published state.  Deleted items move
 to a trash area, can be restored with their route/domain relationships intact
 for a configured retention period, and require an explicit irreversible deletion
-action.  Keep P0 organization flat: folders, breadcrumbs, multi-level
-collections, and bulk operations do not make the design editor better and can
-wait until project volume proves they are needed.
+action.  Include one level of **collections** as lightweight project folders:
+the root add menu creates either a project or collection, selecting a collection
+filters its projects, and a project can move into or out of one collection.
+Do not add nested folders or a generic tree. Breadcrumb hierarchies and bulk
+operations can wait until the stated roughly-100-project volume demonstrates a
+need.
 
 Start projects from blank or a local starter template.  Project duplication must
 copy document data and referenced assets without sharing mutable page/widget
@@ -490,9 +493,14 @@ Implement the high-frequency visual controls before low-frequency business
 features: background image/video/color, image fit/crop, SVG preservation,
 opacity, stacked shadows, strokes, radius, gradients, blend modes when safely
 supported, transform origin, clipping/overflow, and per-widget/custom project
-cursors.  Provide hover/focus/current visual states and a fast eyedropper/color
-picker.  These settings are the designer's palette; hiding them behind code or
-plan upgrades would break the core promise.
+cursors. The background-color control must preview continuously while the
+designer drags its HSV color field or hue rail, visibly mark the
+current hue on that rail, and commit a single durable value when the gesture
+ends. An image background must preserve its selected solid colour beneath the
+image and expose image opacity as a distinct direct control. Provide
+hover/focus/current visual states and a fast eyedropper/color picker. These
+settings are the designer's palette; hiding them behind code or plan upgrades
+would break the core promise.
 
 ### P0.8 Responsive art direction and core motion
 
@@ -720,10 +728,11 @@ and a controlled copy/access URL; copy counts are non-essential analytics, not
 a dependency.  Keep the public/community marketplace out of the critical path
 until moderation, licensing, reporting, and versioning are sound.
 
-When workspaces actually need more dashboard organization, add single-level
-project collections, breadcrumbs, and bulk archive/move actions here.  Do not
-introduce arbitrary nested folders: search, archive, and a single collection
-level are sufficient for the stated roughly-100-project profile.
+Extend the P0 collection model here only when evidence justifies richer
+organization: collection rename/archive, bulk archive/move, saved filters, or
+other high-volume operations. Do not introduce arbitrary nested folders: search,
+archive, and a single collection level are sufficient for the stated
+roughly-100-project profile.
 
 ### P1.8 Forms and first-party data capture
 
@@ -1579,6 +1588,220 @@ creation, alt/decorative state, fit/focal values, private Canvas/Preview media,
 public immutable variant delivery, and the established freeform/publish cases.
 After the proof published an uploaded variant, restarting its App container
 still returned the public WebP with `public, max-age=31536000, immutable`.
+
+### 6.5 Implementation increment — workspace system screen and editor shell
+
+**Implementation status (2026-08-23): complete for this bounded increment.**
+The authenticated root URL is now a project-oriented system screen instead of
+implicitly opening the first database row. It gives the existing authoring core
+a Readymag-like product workflow without pretending that visual placeholders
+are finished editor features.
+
+**Delivered workflow:** the fixed left rail keeps identity, the oversized
+**+** action, workspace navigation, and logout separate from the library. The
+add menu exposes the explicit **Add project** and **Add collection** actions.
+A collection is one lightweight folder level, not a nested content tree. Its
+card displays the project count and filters the project grid; each project can
+move to another collection or back to the unfiled root. Creating a blank
+project produces a valid versioned document with one Desktop/Mobile-aware Home
+page and opens `/projects/{stable-id}`. Browser back/forward and direct editor
+URLs use the same route state, and late draft responses cannot overwrite a
+newer project route.
+
+Project cards use authenticated, live draft previews from the shared renderer,
+show Published/Unpublished state, and open the project-specific editor. This is
+deliberately simpler than a thumbnail worker: at the stated project volume it
+proves visual recognition without introducing a queue, screenshot service, or
+duplicate render pipeline. Replace it with captured, revision-keyed thumbnails
+only when loading/performance measurements justify that operational cost.
+
+The editor now presents the actual freeform authoring surface as the dominant
+full-screen canvas with small floating controls. Bottom-left Pages, Devices,
+Layers, and Widgets panels mirror the reference interaction model; bottom-right
+controls expose canvas/properties/project settings/help and an independent
+Preview surface. These panels are projections over the existing typed project
+document rather than a second editor model:
+
+- **Pages** lists and selects real pages but clearly states that create,
+  duplicate, delete, slug editing, and reorder are not implemented yet.
+- **Devices** switches the real Desktop base layout and sparse Mobile override.
+- **Layers** lists real widgets by z-index and selects them; reorder, locking,
+  grouping, hide, duplicate, and delete remain roadmap work.
+- **Widgets** creates working Text, Picture, Rectangle, and Ellipse widgets;
+  unavailable Video and Button entries are visibly disabled and labelled
+  Planned rather than acting as dead controls.
+- **Properties** uses the working typed inspectors and geometry commands.
+- **Project settings** exposes the real title, public route, publish state,
+  layout, Publish action, and Viewer link. Code, Domain, and Export are visibly
+  disabled until their security and delivery milestones exist.
+
+**Data/API boundary:** migration `0003_project_collections` adds
+workspace-owned collections and a nullable project collection foreign key with
+`ON DELETE SET NULL`. Service ownership checks prevent attaching a project to a
+collection from another workspace. Authenticated list/create collection,
+list/create project, and move-project routes are small explicit operations;
+there is no generic project patch or arbitrary JSON mutation. Unit and route
+tests cover blank-project validity, cross-workspace rejection, collection
+counts, summaries, creation, and moving back to no collection.
+
+**Remaining P0.2 scope:** project rename, duplicate, archive/restore, trash and
+permanent deletion; collection rename/delete; search; persisted thumbnail
+capture; timestamps in the visible grid; and starter-template selection are not
+complete. The system screen is therefore the working entry point and creation
+foundation, not completion of the entire project-lifecycle milestone.
+
+**Subsequent priority change:** the centered layout/background increment in 6.6
+was pulled forward because it is part of the product's defining design surface.
+The ordered page-lifecycle gate remains the next executable product increment
+after 6.6.
+
+**Verified 2026-08-23:** the full workspace builds and typechecks; all 35 unit
+and API tests pass; and all six disposable Playwright journeys pass. The browser
+proof covered the exact root add menu, collection creation/count/filter, blank
+project creation and direct editor routing, the floating Widgets/Properties/
+Devices/Layers/Project-settings panels, existing geometry/conflict behavior,
+local typography and image privacy, Preview, and immutable publishing. A manual
+visual pass at the normal desktop viewport found no SteadyMag console errors.
+The Windows `npm run dev` path was also started twice from a clean port state
+and stopped with Ctrl+C; its launcher now terminates complete pnpm/Vite/tsx
+process trees rather than leaving port-owning grandchildren behind.
+
+### 6.6 Implementation increment — page backgrounds, centered layout box, and guides
+
+**Implementation status (2026-08-24): complete for this bounded increment.**
+This moves another defining Readymag behavior into the real document and
+renderer contracts: designers compose over a viewport-wide art-directed
+background while a visible, centered layout boundary defines the authoring
+width and minimum height. It does not turn the editor into a rectangular
+template builder—the box is a coordinate/reference boundary, and widgets
+remain freely positioned, overlapped, rotated, and stacked inside it.
+
+**Delivered authoring surface:** the Layers panel contains a persistent
+**Background** layer. Its panel supports a hexadecimal color, a self-hosted
+Picture, a timed self-hosted image Slideshow, and a self-hosted MP4 Video.
+Picture and Slideshow reuse normalized immutable image versions; slideshow
+frames can be added and removed and have a bounded interval. Picture's active
+panel follows the compact reference control rather than exposing generic
+cover/contain and focal-point form fields: it previews the selected image,
+places an opacity control directly over it, and retains the underlying solid color.
+The control follows direct opacity semantics (100% is fully visible). The color
+surface is HSV, so its upper-right corner is the selected hue at full saturation
+and value rather than an HSL-white value.
+The opacity track is a complete retained-color-to-white gradient (not a
+progress fill), and the Color-tab swatch always uses that retained color. The
+empty Picture state is the compact drop/search card from the reference and opens
+local upload directly rather than the saved-image tray; Layers
+uses the same base color for its Background thumbnail. The panel is an
+unscrolled Layers-anchored popover with a lower origin notch rather than a
+generic scrolling inspector or a blue active-tab outline.
+Removing a Picture returns to the compact Picture source picker without changing
+the selected media mode.
+The stored fit/focal values remain renderer data until their direct-manipulation
+design is specified. MP4 files are byte-signature checked, kept in the
+same workspace/version-scoped S3 catalogue, and rendered muted, looping,
+autoplaying, and inline. There is deliberately no synchronous video transcode,
+poster extraction, audio control, or external media URL in this increment.
+
+The Canvas displays the active page background across the whole editor
+viewport. A thin centered page-layout box sits above it, with a blue diamond at
+the bottom edge. Its delayed hover readout displays the current height in
+pixels, switches to a numeric input on click, and stays long enough after
+pointer leave to be reached without racing the chrome. Dragging that diamond
+previews height locally and commits one layout-specific `set-page-layout`
+command on pointer-up; Escape/pointer cancel does not save. The boundary itself
+uses complementary light/dark edges so it remains legible over any color or
+media background. Short artboards remain centered, while taller artboards anchor
+at the scrollable editor's top edge and use their actual bottom edge as the
+scroll endpoint—there is no editable space before or after the document.
+The background layer is fixed behind the entire editor viewport through that
+scrolling range. Its compact dark color UI is a real in-panel
+saturation/value surface and hue rail, not an invisible native color input
+that opens a second browser popup. Its current hue has a visible, high-contrast
+rail marker. Color gestures preview the Canvas at every pointer move and make
+one durable background command on release. A Picture retains the currently
+selected solid color as its base layer; the Picture settings panel is itself a
+dimmed image preview with a centered numeric opacity scrubber and circular
+remove action, which previews opacity over that color during drag and commits on
+release. The diamond floats above the lower layout edge, and its
+short-layout geometry maps the visible lower edge one-to-one to pointer movement
+so a designer does not need repeated drags. **Guides** in the bottom-right tool dock
+opens a compact panel whose **Width centered** value controls the Desktop base
+width or Mobile sparse override. The same panel controls a vertical column
+overlay (count, gutter, margin) and horizontal row overlay (step). These guides
+are durable design intent in the page document but remain Studio-only DOM; they
+cannot leak into Preview or published pages.
+
+**Persisted and rendering contract:** project schema v3 adds a discriminated
+page background and bounded guide settings while retaining the existing Canvas
+shape for a simple v1/v2 migration. The command layer owns three narrow
+operations: `set-page-background`, `set-page-layout`, and `set-page-guides`.
+The App request schema mirrors those discriminators/ranges instead of accepting
+an arbitrary page JSON patch. Desktop layout size changes update the base
+Canvas; Mobile changes remain sparse overrides. Canvas, authenticated Preview,
+and public Viewer all receive the same resolved background and immutable media
+context from `@steadymag/renderer`; Canvas suppresses the nested Viewer backdrop
+because it owns the viewport backdrop itself, so translucent images composite
+once in every surface. Only the media URL resolver differs by trust boundary.
+Older image-background documents gain their former Canvas color
+and full opacity during migration. Studio draft operations are tied to their
+initiating project ID, so a late save, recovery reload, or publish response
+cannot overwrite a project opened through a newer route. The Studio busy state
+is reference-counted across independent route loads, writes, publishing, and
+media uploads, so an older completion cannot unlock controls while a newer
+operation is active. Background uploads also capture their project/page before
+awaiting the asset API and abandon their page mutation when navigation changes
+that ownership. The workspace library similarly drops superseded refreshes and
+invalidates outstanding reads on unmount.
+
+The revision asset manifest now distinguishes image and video entries and
+collects Picture-widget media plus page-background media. A background asset
+must be ready, have the expected image/MP4 kind, and belong to the active
+workspace before save/preview/publish resolution succeeds. Draft MP4 sources
+are available only through the authenticated workspace route; public source
+delivery requires a revision-reference row and uses an immutable version URL.
+Historical image-only revision manifests are normalized when read so schema-v3
+support does not break already-published Pictures.
+
+**Proof requirements and evidence:** document tests cover v2-to-v3 defaults,
+all three page command families, Desktop/Mobile size resolution, invalid layout
+bounds, and background media collection. Renderer tests cover viewport color,
+responsive background images/slides, focal position, reduced-motion fallback,
+local video markup, and the Canvas's one-backdrop composition. Asset tests cover MP4 signature rejection, workspace
+isolation, public-before-publish denial, manifest typing, object cleanup, and
+public source access after a revision reference. The browser journey changes
+color through the compact background picker, reveals and directly edits height,
+proves the delayed height-readout cooldown, drags height, changes centered
+width, toggles both guide overlays, chooses image and slideshow backgrounds,
+uploads an MP4, publishes, and proves the public revision uses the stored width
+and authorized immutable video URL.
+
+**Deliberate boundaries:** this is not the full P0.4 snapping system or P1.4
+video widget. Columns/rows are visual guides only; arbitrary dragged ruler
+guides, snap candidates, alignment distribution, Scale Layout, per-background
+layout overrides, slideshow reordering/transitions, video transcoding/posters,
+and media deletion/garbage collection remain separate increments. Page
+backgrounds are currently shared across layouts, while centered width/height
+are layout-specific; add responsive background overrides only with the general
+responsive-style override contract so this feature does not invent a second
+inheritance system.
+
+**Next executable gate:** implement P0.3's ordered page lifecycle through typed
+commands and service ownership checks, then connect it to the existing Pages
+panel. The acceptance journey is: create a page, rename and change its slug,
+duplicate it with fresh page/widget IDs, reorder it, navigate to it, publish,
+and prove stable internal links plus direct public routing. Do not widen motion,
+templates, or arbitrary layer operations until that multi-page workflow is
+authoritative in Canvas, Preview, and Viewer.
+
+**Verified 2026-08-24:** the full workspace builds and typechecks; all 43 unit
+and API tests pass. A fresh disposable Compose browser proof exercises the color
+surface and hue rail while the pointer remains down, proves the rendered hue
+marker, verifies the height diamond centre tracks the pointer during a drag,
+and confirms Picture opacity visually changes before its one release-time
+save. It then continues through centered-width editing, both guide overlays,
+slideshow/video selection, publishing, and public media authorization. The
+exact `steadymag-e2e-live-background` containers, network, and PostgreSQL/
+SeaweedFS volumes used for that proof were removed afterward.
 
 ## 7. Deliberate early exclusions
 

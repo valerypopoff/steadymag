@@ -14,6 +14,107 @@ const identity: SessionIdentity = {
 };
 
 describe("App command request validation", () => {
+  it("exposes the authenticated workspace library and collection mutations", async () => {
+    const document = createFieldNotesDocument();
+    const now = new Date("2026-08-23T10:00:00.000Z");
+    const collection = {
+      id: "collection-1",
+      workspaceId: identity.workspaceId,
+      name: "Campaigns",
+      createdAt: now,
+      updatedAt: now
+    };
+    const project = {
+      id: "project-1",
+      workspaceId: identity.workspaceId,
+      collectionId: collection.id,
+      name: "Field Notes",
+      slug: "field-notes",
+      draftDocument: document,
+      draftVersion: 3,
+      publishedRevisionId: null,
+      createdAt: now,
+      updatedAt: now
+    };
+    let createInput: unknown;
+    let moveInput: unknown;
+    const app = await createApp({
+      auth: {
+        canBootstrap: async () => false,
+        login: async () => identity,
+        getIdentity: async (userId: string) => userId === identity.userId ? identity : null
+      } as unknown as AuthService,
+      assets: {
+        listReadyAssets: async () => [],
+        getPrivateVariant: async () => null,
+        getPublicVariant: async () => null
+      } as unknown as AssetService,
+      projects: {
+        listProjects: async () => [project],
+        listCollections: async () => [collection],
+        createCollection: async () => collection,
+        createProject: async (input: unknown) => {
+          createInput = input;
+          return project;
+        },
+        moveProjectToCollection: async (input: unknown) => {
+          moveInput = input;
+          return project;
+        }
+      } as unknown as ProjectService,
+      sessionSecret: "test-session-secret",
+      cookieSecure: false,
+      publicViewerOrigin: "http://viewer.localhost"
+    });
+
+    try {
+      const login = await app.inject({
+        method: "POST",
+        url: "/api/login",
+        payload: { email: identity.email, password: "not-used-by-the-test" }
+      });
+      const cookie = login.headers["set-cookie"]!;
+
+      const projects = await app.inject({ method: "GET", url: "/api/projects", headers: { cookie } });
+      expect(projects.statusCode).toBe(200);
+      expect(projects.json()).toMatchObject({
+        projects: [{ id: project.id, collectionId: collection.id, previewPageSlug: document.pages[0]!.slug }]
+      });
+
+      const collections = await app.inject({ method: "GET", url: "/api/collections", headers: { cookie } });
+      expect(collections.statusCode).toBe(200);
+      expect(collections.json()).toMatchObject({ collections: [{ id: collection.id, projectCount: 1 }] });
+
+      const createdCollection = await app.inject({
+        method: "POST",
+        url: "/api/collections",
+        headers: { cookie },
+        payload: { name: collection.name }
+      });
+      expect(createdCollection.statusCode).toBe(201);
+
+      const createdProject = await app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: { cookie },
+        payload: { name: project.name, collectionId: collection.id }
+      });
+      expect(createdProject.statusCode).toBe(201);
+      expect(createInput).toEqual({ workspaceId: identity.workspaceId, name: project.name, collectionId: collection.id });
+
+      const movedProject = await app.inject({
+        method: "PATCH",
+        url: `/api/projects/${project.id}`,
+        headers: { cookie },
+        payload: { collectionId: null }
+      });
+      expect(movedProject.statusCode).toBe(200);
+      expect(moveInput).toEqual({ workspaceId: identity.workspaceId, projectId: project.id, collectionId: null });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("keeps a numeric local-font weight numeric when a widget is created", async () => {
     let receivedCommands: ProjectCommand[] | undefined;
     const app = await createApp({
@@ -71,6 +172,35 @@ describe("App command request validation", () => {
       expect(command?.kind).toBe("create-widget");
       expect(command?.kind === "create-widget" && typeof command.widget.style.fontWeight).toBe("number");
       expect(command?.kind === "create-widget" && command.widget.style.fontWeight).toBe(400);
+
+      const pageCommandResponse = await app.inject({
+        method: "POST",
+        url: "/api/projects/project-1/commands",
+        headers: { cookie: login.headers["set-cookie"]! },
+        payload: {
+          expectedVersion: 1,
+          commands: [{
+            kind: "set-page-background",
+            pageId: "page-index",
+            background: { type: "color", color: "#e55f64" }
+          }, {
+            kind: "set-page-layout",
+            pageId: "page-index",
+            layout: "desktop",
+            patch: { width: 1_200, minHeight: 860 }
+          }, {
+            kind: "set-page-guides",
+            pageId: "page-index",
+            patch: { showVertical: true, columns: 8 }
+          }]
+        }
+      });
+      expect(pageCommandResponse.statusCode).toBe(200);
+      expect(receivedCommands).toMatchObject([
+        { kind: "set-page-background", background: { type: "color", color: "#e55f64" } },
+        { kind: "set-page-layout", patch: { width: 1_200, minHeight: 860 } },
+        { kind: "set-page-guides", patch: { showVertical: true, columns: 8 } }
+      ]);
     } finally {
       await app.close();
     }

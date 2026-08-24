@@ -2,19 +2,23 @@ import { randomUUID } from "node:crypto";
 
 import { and, desc, eq, inArray } from "drizzle-orm";
 
-import type { AssetVariant, PictureAssetManifestEntry } from "@steadymag/document-model";
+import type { AssetVariant } from "@steadymag/document-model";
 
 import type { Database } from "./client.js";
 import { assets, assetVariants, assetVersions, projectRevisionAssets } from "./schema.js";
 
-export interface AssetVersionRecord extends PictureAssetManifestEntry {
+export interface AssetVersionRecord {
   assetId: string;
   workspaceId: string;
-  normalizedMimeType: "image/webp";
+  assetVersionId: string;
+  normalizedMimeType: "image/webp" | "video/mp4";
   sourceSha256: string;
   sourceObjectKey: string;
   byteSize: number;
+  width: number;
+  height: number;
   status: "ready";
+  variants: AssetVariant[];
 }
 
 export interface StoredAssetVariant extends AssetVariant {
@@ -33,6 +37,8 @@ export interface AssetRepository {
   getReady(workspaceId: string, assetVersionId: string): Promise<AssetVersionRecord | null>;
   getVariant(workspaceId: string, assetVersionId: string, width: number): Promise<StoredAssetVariant | null>;
   getPublicVariant(assetVersionId: string, width: number): Promise<StoredAssetVariant | null>;
+  getSource(workspaceId: string, assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null>;
+  getPublicSource(assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null>;
 }
 
 export class PostgresAssetRepository implements AssetRepository {
@@ -58,13 +64,15 @@ export class PostgresAssetRepository implements AssetRepository {
         height: input.height,
         status: input.status
       });
-      await transaction.insert(assetVariants).values(input.variants.map((variant) => ({
-        assetVersionId: input.assetVersionId,
-        width: variant.width,
-        height: variant.height,
-        byteSize: variant.byteSize,
-        objectKey: variant.objectKey
-      })));
+      if (input.variants.length > 0) {
+        await transaction.insert(assetVariants).values(input.variants.map((variant) => ({
+          assetVersionId: input.assetVersionId,
+          width: variant.width,
+          height: variant.height,
+          byteSize: variant.byteSize,
+          objectKey: variant.objectKey
+        })));
+      }
     });
     return {
       assetId,
@@ -132,6 +140,29 @@ export class PostgresAssetRepository implements AssetRepository {
     return row ?? null;
   }
 
+  public async getSource(workspaceId: string, assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null> {
+    const [row] = await this.database.select({
+      objectKey: assetVersions.sourceObjectKey,
+      mimeType: assetVersions.normalizedMimeType
+    }).from(assetVersions).where(and(
+      eq(assetVersions.workspaceId, workspaceId),
+      eq(assetVersions.id, assetVersionId),
+      eq(assetVersions.status, "ready")
+    )).limit(1);
+    return row ?? null;
+  }
+
+  public async getPublicSource(assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null> {
+    const [row] = await this.database.select({
+      objectKey: assetVersions.sourceObjectKey,
+      mimeType: assetVersions.normalizedMimeType
+    }).from(assetVersions)
+      .innerJoin(projectRevisionAssets, eq(projectRevisionAssets.assetVersionId, assetVersions.id))
+      .where(and(eq(assetVersions.id, assetVersionId), eq(assetVersions.status, "ready")))
+      .limit(1);
+    return row ?? null;
+  }
+
   private async withVariants(rows: (typeof assetVersions.$inferSelect)[]): Promise<AssetVersionRecord[]> {
     if (rows.length === 0) return [];
     const variants = await this.database.select().from(assetVariants).where(inArray(
@@ -148,7 +179,7 @@ export class PostgresAssetRepository implements AssetRepository {
       assetId: row.assetId,
       workspaceId: row.workspaceId,
       assetVersionId: row.id,
-      normalizedMimeType: row.normalizedMimeType as "image/webp",
+      normalizedMimeType: row.normalizedMimeType as "image/webp" | "video/mp4",
       sourceSha256: row.sourceSha256,
       sourceObjectKey: row.sourceObjectKey,
       byteSize: row.byteSize,

@@ -1,7 +1,7 @@
 import type { ProjectDocument } from "@steadymag/document-model";
 
 export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"): ProjectDocument => ({
-  schemaVersion: 2,
+  schemaVersion: 3,
   id: "project-field-notes",
   name: "Field Notes",
   slug: "field-notes",
@@ -16,6 +16,8 @@ export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"):
         description: "A small editorial study about the weather, light, and a familiar walk."
       },
       canvas: { width: 1440, minHeight: 940, background: "#f0eee7" },
+      background: { type: "color", color: "#f0eee7" },
+      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
       mobileCanvasOverride: { width: 390, minHeight: 760 },
       widgets: [
         {
@@ -87,6 +89,8 @@ export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"):
         description: "A second page in the Field Notes editorial fixture."
       },
       canvas: { width: 1440, minHeight: 760, background: "#222334" },
+      background: { type: "color", color: "#222334" },
+      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
       mobileCanvasOverride: { width: 390, minHeight: 620 },
       widgets: [
         {

@@ -81,6 +81,17 @@ class MemoryAssetRepository implements AssetRepository {
     return this.storedVariants.get(assetVersionId)?.find((candidate) => candidate.width === width) ?? null;
   }
 
+  public async getSource(workspaceId: string, assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null> {
+    const record = await this.getReady(workspaceId, assetVersionId);
+    return record ? { objectKey: record.sourceObjectKey, mimeType: record.normalizedMimeType } : null;
+  }
+
+  public async getPublicSource(assetVersionId: string): Promise<{ objectKey: string; mimeType: string } | null> {
+    if (!this.publicAssetVersions.has(assetVersionId)) return null;
+    const record = this.records.get(assetVersionId);
+    return record ? { objectKey: record.sourceObjectKey, mimeType: record.normalizedMimeType } : null;
+  }
+
   public publish(assetVersionId: string): void {
     this.publicAssetVersions.add(assetVersionId);
   }
@@ -110,7 +121,7 @@ describe("AssetService", () => {
     const manifest = await service.buildManifest("workspace-one", document);
     expect(manifest.images).toEqual([expect.objectContaining({ assetVersionId: asset.assetVersionId, width: 1000, height: 500 })]);
     await expect(service.buildManifest("workspace-two", document)).rejects.toEqual(
-      new AssetValidationError(`Picture asset version is not ready in this workspace: ${asset.assetVersionId}`)
+      new AssetValidationError(`Media asset version is not ready in this workspace: ${asset.assetVersionId}`)
     );
 
     expect(await service.getPublicVariant(asset.assetVersionId, 640)).toBeNull();
@@ -151,6 +162,30 @@ describe("AssetService", () => {
     });
 
     expect(asset).toMatchObject({ width: 50, height: 100 });
+  });
+
+  it("stores a validated MP4 source and publishes it only through an immutable revision reference", async () => {
+    const storage = new MemoryStorage();
+    const repository = new MemoryAssetRepository();
+    const service = new AssetService(repository, storage);
+    const mp4 = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]);
+
+    const asset = await service.uploadMp4Video({ workspaceId: "workspace-one", userId: "owner-one", file: Readable.from(mp4) });
+    expect(asset).toMatchObject({ normalizedMimeType: "video/mp4", width: 0, height: 0, variants: [] });
+    expect(await service.getPrivateSource("workspace-one", asset.assetVersionId)).not.toBeNull();
+    expect(await service.getPrivateSource("workspace-two", asset.assetVersionId)).toBeNull();
+    expect(await service.getPublicSource(asset.assetVersionId)).toBeNull();
+
+    const document = createFieldNotesDocument();
+    document.pages[0]!.widgets = document.pages[0]!.widgets.filter((widget) => widget.type !== "picture");
+    document.pages[0]!.background = { type: "video", assetVersionId: asset.assetVersionId, fit: "cover" };
+    expect(await service.buildManifest("workspace-one", document)).toMatchObject({
+      videos: [{ kind: "video", assetVersionId: asset.assetVersionId, mimeType: "video/mp4" }]
+    });
+    await expect(service.buildManifest("workspace-one", createFieldNotesDocument(asset.assetVersionId))).rejects.toThrow("is not a valid image");
+    repository.publish(asset.assetVersionId);
+    expect(await service.getPublicSource(asset.assetVersionId)).not.toBeNull();
+    await expect(service.uploadMp4Video({ workspaceId: "workspace-one", userId: "owner-one", file: Readable.from(Buffer.from("not mp4")) })).rejects.toThrow("Video must be a browser-compatible MP4 file");
   });
 
   it("removes an object when its S3 write outcome is ambiguous", async () => {

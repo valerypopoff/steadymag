@@ -1,7 +1,7 @@
 import type { ProjectDocument } from "./types.js";
 import { DocumentValidationError } from "./resolve.js";
 
-export const currentProjectSchemaVersion = 2;
+export const currentProjectSchemaVersion = 3;
 
 /**
  * Migrates persisted project JSON without mutating the historical value read
@@ -16,7 +16,7 @@ export const migrateProjectDocument = (source: unknown): ProjectDocument => {
   if (source.schemaVersion === currentProjectSchemaVersion) {
     return structuredClone(source) as ProjectDocument;
   }
-  if (source.schemaVersion !== 1 || !Array.isArray(source.pages)) {
+  if ((source.schemaVersion !== 1 && source.schemaVersion !== 2) || !Array.isArray(source.pages)) {
     throw new DocumentValidationError(`Unsupported project document schema version: ${source.schemaVersion}`);
   }
 
@@ -27,6 +27,8 @@ export const migrateProjectDocument = (source: unknown): ProjectDocument => {
       if (!isRecord(page) || !Array.isArray(page.widgets)) return page;
       return {
         ...page,
+        background: migratePageBackground(page.background, page.canvas),
+        guides: isRecord(page.guides) ? page.guides : defaultGuides,
         widgets: page.widgets.map((widget) => {
           if (!isRecord(widget) || widget.type !== "picture" || !isRecord(widget.content) || !isRecord(widget.style)) {
             return widget;
@@ -43,6 +45,26 @@ export const migrateProjectDocument = (source: unknown): ProjectDocument => {
       };
     })
   } as ProjectDocument;
+};
+
+const defaultGuides = {
+  showVertical: false,
+  showHorizontal: false,
+  columns: 6,
+  gutter: 20,
+  margin: 20,
+  horizontalStep: 32
+};
+
+const migratePageBackground = (background: unknown, canvas: unknown): unknown => {
+  const fallbackColor = isRecord(canvas) && typeof canvas.background === "string" ? canvas.background : "#ffffff";
+  if (!isRecord(background)) return { type: "color", color: fallbackColor };
+  if (background.type !== "image") return background;
+  return {
+    ...background,
+    color: typeof background.color === "string" ? background.color : fallbackColor,
+    opacity: typeof background.opacity === "number" ? background.opacity : 1
+  };
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

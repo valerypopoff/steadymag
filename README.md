@@ -7,25 +7,75 @@ creates an immutable revision.
 
 ## Current scope
 
-The revision-to-render slice includes local owner bootstrap/login, a PostgreSQL
-project draft, desktop/mobile sparse overrides, a direct-manipulation Canvas,
+The current slice includes local owner bootstrap/login, an authenticated
+workspace system screen, PostgreSQL-backed projects and single-level project
+collections, desktop/mobile sparse overrides, a direct-manipulation Canvas,
 server-rendered public pages, atomic immutable publish, a small self-hosted font
-catalogue, and an S3-compatible raster-image catalogue. The Canvas uses the
-same Viewer component as Preview and supports creation of Text, Rectangle,
-Ellipse, and selected-image Picture widgets; text, shape, and Picture authoring;
-selection; drag move; eight-handle resize; rotation; arrow-key nudge (Shift = 10
-units); and zoom. Pictures support local JPEG/PNG/WebP upload, accessible
-alt/decorative treatment, `cover`/`contain`, and numeric focal point. It
-intentionally does **not** yet include multi-selection, snapping, alignment
-guides, visual cropping, custom-font uploads, animation, embeds, domains,
-teams, static export, or media deletion.
+catalogue, and an S3-compatible raster-image catalogue. The root Studio URL is
+the project library. Its large **+** menu creates a blank project or collection,
+collection cards filter the library, project menus move projects between
+collections, and a project card opens its stable `/projects/{id}` editor route.
+Project cards show authenticated live draft previews rather than stale fixture
+art.
+
+Each page now owns a viewport-wide background independently of its centered
+layout box. Backgrounds can be a hexadecimal colour, a locally stored image, a
+timed image slideshow, or a locally stored MP4 video. An image background
+retains its solid base colour and has independent image opacity, so an
+art-directed colour remains visible beneath it. When a Picture is selected, its
+Background tab is an image-backed control card: the opacity value and
+scrubber sit directly over the dimmed image, a centered circular action removes
+it, and the media-mode strip stays below. Its opacity value uses the direct
+meaning—**100%** leaves the image fully visible—and the Color-tab swatch
+uses the retained solid base color; the scrubber track is a complete base-color-to-white
+gradient rather than a progress fill. The color field uses HSV so its upper-right
+corner is the pure hue rather than white. The empty Picture state is a compact drop/search
+card that opens local upload directly rather than the saved-image tray, while Layers displays the real base-color thumbnail for Background. It never internally scrolls, and its lower
+notch is aligned with the Layers dock control that opened it. Removing an image
+keeps the Picture mode active and returns to its compact source picker. It intentionally
+does not substitute a generic Fit/Focal inspector for that reference interaction. The layout box
+remains centered over that background; its width is layout-specific, its height
+can be dragged from the blue bottom diamond, and its optional vertical-column and
+horizontal-row guides are editor overlays that never enter published HTML.
+Canvas reuses the Viewer widget renderer without nesting a second page backdrop,
+so translucent image backgrounds composite once, exactly as they do in Preview
+and published output.
+Draft operations capture the project that initiated them; if an author navigates
+away before a response arrives, that stale response cannot update or reload the
+newly opened project. Concurrent load, save, publish, and media operations use
+a reference-counted busy guard, so an earlier completion cannot prematurely
+re-enable controls while a newer operation is still running. The workspace
+library also ignores superseded refresh responses and releases its request
+ownership on unmount.
+
+The editor keeps the design canvas dominant and exposes floating Pages,
+Devices, Layers, Widgets, properties, project settings, and Preview controls.
+The working controls are backed by the existing document/API contract: select,
+drag, eight-handle resize, rotate, Arrow/Shift+Arrow nudge, zoom, Desktop/Mobile
+geometry, Text/Rectangle/Ellipse/Picture creation and inspection, local image
+upload, Preview, and immutable Publish. The Pages and Layers panels currently
+inspect existing document state; page lifecycle/reordering and layer
+reordering/group operations remain explicit planned work. Pictures support
+local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
+`cover`/`contain`, and numeric focal point.
+The Background layer opens the page background controls, while the Guides tool
+edits centered width, columns, gutter, margin, horizontal step, and the two
+guide visibility toggles. Background media uses the same shared renderer and
+immutable revision manifest in Canvas, Preview, and Viewer.
+
+It intentionally does **not** yet include project rename/duplicate/archive/
+trash, collection rename/delete, search, captured thumbnail jobs, page CRUD,
+layer z-order controls, multi-selection, snapping, arbitrary draggable guides, visual
+cropping, custom-font uploads, animation, embeds, domains, teams, static export,
+or media deletion.
 
 ## Run locally
 
 1. Copy `.env.example` to `.env` and replace the development secrets.
 2. Run `docker compose up --build`.
-3. Open `http://studio.localhost`, bootstrap the first owner, and use the seeded
-   project. The live Viewer is available at `http://viewer.localhost/p/field-notes`.
+3. Open `http://studio.localhost`, bootstrap the first owner, then open the
+   seeded project from the root project library. The live Viewer is available
+   at `http://viewer.localhost/p/field-notes` after publishing.
 
 The Caddy configuration deliberately keeps the Studio/API origin
 (`studio.localhost`) separate from the public Viewer origin
@@ -52,11 +102,51 @@ deployment setting rather than assuming the local hostname.
 
 ```powershell
 pnpm install
+npm run dev
 pnpm typecheck
 pnpm test:unit
 pnpm build
 pnpm test:e2e
 ```
+
+## Host development with `npm run dev`
+
+`npm run dev` is the fast local-authoring path. It starts an isolated
+PostgreSQL and SeaweedFS pair in Docker, applies checked-in migrations, then
+runs the App at `http://localhost:3000` and the Vite Studio with hot reload at
+`http://localhost:5173`. The public Viewer for the seeded project is served by
+the App at `http://localhost:3000/p/field-notes`; Caddy and the `.localhost`
+origins are deliberately not involved in this mode.
+
+Install dependencies once with `pnpm install`, make sure Docker Desktop is
+running, then use the exact command below. On first use, bootstrap an owner in
+Studio; this also creates the seeded project and its local media asset. After
+sign-in, `http://localhost:5173/` stays on the project library; clicking a
+project opens its editor without a full-page reload.
+
+```powershell
+npm run dev
+```
+
+The development services use loopback-only host ports `55432` (PostgreSQL) and
+`58333` (SeaweedFS S3), keeping the normal PostgreSQL and S3 ports free. Their
+credentials and the App/Viewer defaults are safe local-only values. To override
+them—for example, to point at an existing disposable database—copy
+`.env.development.example` to `.env.development` and edit that ignored file.
+If `APP_PORT` changes, the launcher automatically keeps the Studio proxy and
+Viewer link on that same App origin.
+Stop the App and Studio with `Ctrl+C`; the launcher terminates their complete
+process trees on Windows so `tsx watch` or Vite cannot retain the development
+ports. Their persistent development containers can be stopped later without
+deleting their persistent data:
+
+```powershell
+npm run dev:stop
+```
+
+`docker compose up --build` remains the production-like local verification
+path: it runs the whole stack behind Caddy at `studio.localhost` and
+`viewer.localhost`.
 
 `pnpm test:e2e` expects the Compose stack to be running and accepts
 `STEADYMAG_E2E_BASE_URL` when a different Studio URL is used. It also needs an
@@ -116,18 +206,41 @@ draft-changing requests so a rapid click, keypress, or publish action cannot
 send a second command against an outdated version. Desktop writes update base
 geometry; Mobile writes remain sparse overrides.
 
-The current Canvas is intentionally single-selection only. The add-widget
-toolbar creates Text, Rectangle, and Ellipse widgets at the artboard centre with
+The current Canvas is intentionally single-selection only. The floating Widgets
+panel creates Text, Rectangle, and Ellipse widgets at the artboard centre with
 a small deterministic cascade and a z-index above the existing page. Its Image
-action opens the workspace image tray; uploading does not create a Picture until
+action is labelled **Picture** and opens the workspace image tray; uploading does not create a Picture until
 a ready asset is explicitly selected. Creation is persisted before the new
 widget is selected. Text controls edit content, semantic tag, font
 family/weight, size, line height, tracking, alignment, and colour; shape
 controls edit rectangle/ellipse, fill, and corner radius. Shared
 text and style values do not gain Mobile overrides in this increment—only
-geometry does. Snapping, guides, multi-select, groups, locking, z-order
+geometry does. Snapping, arbitrary draggable guides, multi-select, groups, locking, z-order
 controls, delete, and duplicate are the next transform-layer increment rather
 than hidden behavior in this foundation.
+
+The page-height diamond follows the same gesture discipline: hovering or
+dragging reveals the current pixel height, and the readout can be clicked for
+direct numeric entry. It remains available for a short cooldown after pointer
+leave so the input is practical to reach. The handle sits above the lower edge;
+for a short, centered artboard its lower edge follows the pointer one-to-one,
+then taller layouts use the normal scrollable-canvas geometry. Dragging previews
+a transient layout height and sends one layout-specific command on pointer-up;
+Escape or pointer cancellation restores the authoritative height. The artboard
+boundary uses a light edge and dark halo so it remains visible over light, dark,
+or media backgrounds. A short artboard remains centered; once it exceeds the
+available editor height, it anchors exactly at the top of the scrollable canvas
+so no off-page design area appears above it. The page background remains fixed
+behind the full editor viewport while scrolling. **Width centered** writes
+Desktop base width or the sparse Mobile width override. The color panel is an
+in-editor HSV color picker rather than a browser-native color
+popover: its hue rail has a high-contrast current-hue marker and it previews on
+every pointer movement, then persists one command on release. Picture settings
+use the same preview-before-commit rule for image opacity over the retained
+solid base colour.
+The column/row guide projection is stored as durable page design intent but is
+rendered only by Studio, so Preview and published output contain the composition
+without editor chrome.
 
 ## Self-hosted typography
 
@@ -144,7 +257,7 @@ their stored fallback family is canonicalized by the command layer. In this
 first styling slice, Text colours and Shape fills are hexadecimal colours rather
 than arbitrary CSS values.
 
-## Self-hosted image assets
+## Self-hosted media assets
 
 The App accepts one authenticated JPEG, PNG, or WebP upload at a time (maximum
 25 MB and 40 megapixels). It inspects decoded bytes, rejects animation and
@@ -172,6 +285,15 @@ revision-lifecycle rules first. A Picture marked non-decorative must have
 non-whitespace alternative text before it can be published; the draft can stay
 in progress while that text is being authored.
 
+Background images and slideshow frames reuse the same normalized image
+versions. Background video accepts one MP4 up to 25 MB, verifies an ISO base
+media `ftyp` signature from the bytes, stores the immutable source under its
+workspace asset-version prefix, and serves it only from authenticated draft or
+published-revision-authorized routes. Video is emitted muted, looping,
+autoplaying, and inline with `cover`/`contain`; the App does not transcode it, so
+authors must supply a browser-compatible MP4. A production transcoding/poster
+worker remains a later media milestone rather than hidden synchronous work.
+
 ## Database migrations
 
 The App runs checked-in Drizzle migrations before it starts. Applied migration
@@ -182,7 +304,7 @@ as `/p/{project-slug}`, independent of workspace ownership.
 ## Persistence and recovery
 
 PostgreSQL stores workspace metadata, project drafts, immutable revisions, and
-asset catalogues; the configured S3-compatible store holds normalized image
+asset catalogues; the configured S3-compatible store holds normalized image and MP4
 objects. Neither a same-VM PostgreSQL volume nor the same-VM media volume is a
 backup. Before production, schedule encrypted PostgreSQL and object-store
 backups outside the VM and regularly restore them into a clean instance.

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transform, type Readable } from "node:stream";
@@ -11,11 +11,12 @@ import sharp from "sharp";
 import {
   assetRenderContextFromManifest,
   emptyAssetManifest,
-  pictureAssetVersionIds,
+  referencedAssetVersionIds,
   type AssetManifest,
   type AssetRenderContext,
   type PictureAssetManifestEntry,
-  type ProjectDocument
+  type ProjectDocument,
+  type VideoAssetManifestEntry
 } from "@steadymag/document-model";
 
 import type { AssetRepository, AssetVersionRecord, StoredAssetVariant } from "../db/asset-repository.js";
@@ -73,6 +74,19 @@ export class AssetService implements AssetManifestResolver {
     }
   }
 
+  public async uploadMp4Video(input: AssetUploadInput): Promise<AssetVersionRecord> {
+    const temporaryDirectory = await mkdtemp(join(tmpdir(), "steadymag-video-"));
+    const temporaryPath = join(temporaryDirectory, "upload.mp4");
+    try {
+      await streamToFile(input.file, temporaryPath, "Video");
+      const source = await readFile(temporaryPath);
+      assertMp4(source);
+      return await this.persistVideo({ workspaceId: input.workspaceId, userId: input.userId, source });
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+
   public async createSeedImage(workspaceId: string, userId: string): Promise<AssetVersionRecord> {
     const normalized = await sharp(Buffer.from(seedArtworkSvg()))
       .webp({ quality: 90 })
@@ -84,18 +98,42 @@ export class AssetService implements AssetManifestResolver {
 
   public async listReadyAssets(workspaceId: string): Promise<PictureAssetManifestEntry[]> {
     const records = await this.repository.listReady(workspaceId);
-    return records.map(toManifestEntry);
+    return records.filter((record) => record.normalizedMimeType === "image/webp").map(toImageManifestEntry);
+  }
+
+  public async listReadyVideos(workspaceId: string): Promise<VideoAssetManifestEntry[]> {
+    const records = await this.repository.listReady(workspaceId);
+    return records.filter((record) => record.normalizedMimeType === "video/mp4").map(toVideoManifestEntry);
   }
 
   public async buildManifest(workspaceId: string, document: ProjectDocument): Promise<AssetManifest> {
-    const assetVersionIds = pictureAssetVersionIds(document);
+    const assetVersionIds = referencedAssetVersionIds(document);
     if (assetVersionIds.length === 0) return emptyAssetManifest();
     const records = await Promise.all(assetVersionIds.map(async (assetVersionId) => {
       const record = await this.repository.getReady(workspaceId, assetVersionId);
-      if (!record) throw new AssetValidationError(`Picture asset version is not ready in this workspace: ${assetVersionId}`);
+      if (!record) throw new AssetValidationError(`Media asset version is not ready in this workspace: ${assetVersionId}`);
       return record;
     }));
-    return { images: records.map(toManifestEntry) };
+    const videoIds = new Set(document.pages.flatMap((page) => page.background.type === "video" ? [page.background.assetVersionId] : []));
+    const imageIds = new Set(document.pages.flatMap((page) => [
+      ...page.widgets.flatMap((widget) => widget.type === "picture" ? [widget.content.assetVersionId] : []),
+      ...(page.background.type === "image"
+        ? [page.background.assetVersionId]
+        : page.background.type === "slideshow" ? page.background.assetVersionIds : [])
+    ]));
+    for (const record of records) {
+      if (videoIds.has(record.assetVersionId) && imageIds.has(record.assetVersionId)) {
+        throw new AssetValidationError(`Media asset ${record.assetVersionId} cannot be used as both an image and a video`);
+      }
+      const expectedMimeType = videoIds.has(record.assetVersionId) ? "video/mp4" : "image/webp";
+      if (record.normalizedMimeType !== expectedMimeType) {
+        throw new AssetValidationError(`Media asset ${record.assetVersionId} is not a valid ${videoIds.has(record.assetVersionId) ? "MP4 video" : "image"}`);
+      }
+    }
+    return {
+      images: records.filter((record) => record.normalizedMimeType === "image/webp").map(toImageManifestEntry),
+      videos: records.filter((record) => record.normalizedMimeType === "video/mp4").map(toVideoManifestEntry)
+    };
   }
 
   public async buildRenderContext(workspaceId: string, document: ProjectDocument): Promise<AssetRenderContext> {
@@ -110,6 +148,16 @@ export class AssetService implements AssetManifestResolver {
   public async getPublicVariant(assetVersionId: string, width: number): Promise<StoredObject | null> {
     const variant = await this.repository.getPublicVariant(assetVersionId, width);
     return variant ? this.storage.get(variant.objectKey) : null;
+  }
+
+  public async getPrivateSource(workspaceId: string, assetVersionId: string): Promise<StoredObject | null> {
+    const source = await this.repository.getSource(workspaceId, assetVersionId);
+    return source?.mimeType === "video/mp4" ? this.storage.get(source.objectKey) : null;
+  }
+
+  public async getPublicSource(assetVersionId: string): Promise<StoredObject | null> {
+    const source = await this.repository.getPublicSource(assetVersionId);
+    return source?.mimeType === "video/mp4" ? this.storage.get(source.objectKey) : null;
   }
 
   private async persistNormalized(input: {
@@ -150,13 +198,44 @@ export class AssetService implements AssetManifestResolver {
       throw error;
     }
   }
+
+  private async persistVideo(input: { workspaceId: string; userId: string; source: Buffer }): Promise<AssetVersionRecord> {
+    const assetVersionId = randomUUID();
+    const sourceObjectKey = `workspaces/${input.workspaceId}/asset-versions/${assetVersionId}/source.mp4`;
+    try {
+      await this.storage.put(sourceObjectKey, input.source, "video/mp4");
+      return await this.repository.create({
+        assetVersionId,
+        workspaceId: input.workspaceId,
+        createdByUserId: input.userId,
+        normalizedMimeType: "video/mp4",
+        sourceSha256: createHash("sha256").update(input.source).digest("hex"),
+        sourceObjectKey,
+        byteSize: input.source.byteLength,
+        width: 0,
+        height: 0,
+        status: "ready",
+        variants: []
+      });
+    } catch (error) {
+      await this.storage.remove(sourceObjectKey).catch(() => undefined);
+      throw error;
+    }
+  }
 }
 
-const toManifestEntry = (record: AssetVersionRecord): PictureAssetManifestEntry => ({
+const toImageManifestEntry = (record: AssetVersionRecord): PictureAssetManifestEntry => ({
+  kind: "image",
   assetVersionId: record.assetVersionId,
   width: record.width,
   height: record.height,
   variants: [...record.variants].sort((left, right) => left.width - right.width)
+});
+
+const toVideoManifestEntry = (record: AssetVersionRecord): VideoAssetManifestEntry => ({
+  kind: "video",
+  assetVersionId: record.assetVersionId,
+  mimeType: "video/mp4"
 });
 
 const buildVariants = async (source: Buffer, prefix: string): Promise<(StoredAssetVariant & { content: Buffer })[]> => {
@@ -179,19 +258,25 @@ const buildVariants = async (source: Buffer, prefix: string): Promise<(StoredAss
   return [...variants.values()].sort((left, right) => left.width - right.width);
 };
 
-const streamToFile = async (source: Readable, destination: string): Promise<void> => {
+const streamToFile = async (source: Readable, destination: string, label = "Image"): Promise<void> => {
   let bytes = 0;
   const guard = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       bytes += chunk.byteLength;
       if (bytes > maxUploadBytes) {
-        callback(new AssetValidationError(`Image upload exceeds the ${maxUploadBytes / 1024 / 1024} MB limit`));
+        callback(new AssetValidationError(`${label} upload exceeds the ${maxUploadBytes / 1024 / 1024} MB limit`));
         return;
       }
       callback(null, chunk);
     }
   });
   await pipeline(source, guard, createWriteStream(destination, { flags: "wx" }));
+};
+
+const assertMp4 = (source: Buffer): void => {
+  if (source.byteLength < 12 || source.toString("ascii", 4, 8) !== "ftyp") {
+    throw new AssetValidationError("Video must be a browser-compatible MP4 file");
+  }
 };
 
 const normalizeUpload = async (file: Readable, temporaryPath: string): Promise<{ normalized: Buffer; width: number; height: number }> => {

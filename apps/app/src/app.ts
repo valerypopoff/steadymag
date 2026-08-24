@@ -8,7 +8,14 @@ import multipart from "@fastify/multipart";
 import { Type } from "@sinclair/typebox";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
-import { DocumentValidationError, type LayoutName, type ProjectCommand, WidgetSchema } from "@steadymag/document-model";
+import {
+  DocumentValidationError,
+  PageBackgroundSchema,
+  PageGuidesSchema,
+  type LayoutName,
+  type ProjectCommand,
+  WidgetSchema
+} from "@steadymag/document-model";
 import { fontCatalog } from "@steadymag/font-catalog";
 import { renderViewerDocument } from "@steadymag/renderer";
 
@@ -20,8 +27,10 @@ import {
 } from "./services/auth-service.js";
 import {
   DraftConflictError,
+  ProjectCollectionNotFoundError,
   ProjectNotFoundError,
-  ProjectService
+  ProjectService,
+  ProjectValidationError
 } from "./services/project-service.js";
 import { AssetService, AssetValidationError } from "./services/asset-service.js";
 
@@ -34,6 +43,12 @@ const BootstrapBody = Type.Object({
   workspaceName: Type.String()
 });
 const LoginBody = Type.Object({ email: Type.String(), password: Type.String() });
+const CreateProjectBody = Type.Object({
+  name: Type.String({ minLength: 1, maxLength: 100 }),
+  collectionId: Type.Union([Type.String({ minLength: 1 }), Type.Null()])
+});
+const CreateCollectionBody = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }) });
+const MoveProjectBody = Type.Object({ collectionId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]) });
 const GeometryPatch = Type.Partial(Type.Object({
   x: Type.Number(),
   y: Type.Number(),
@@ -108,6 +123,25 @@ const SetGeometryCommandBody = Type.Object({
   layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
   patch: GeometryPatch
 });
+const SetPageBackgroundCommandBody = Type.Object({
+  kind: Type.Literal("set-page-background"),
+  pageId: Type.String({ minLength: 1 }),
+  background: PageBackgroundSchema
+});
+const SetPageLayoutCommandBody = Type.Object({
+  kind: Type.Literal("set-page-layout"),
+  pageId: Type.String({ minLength: 1 }),
+  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
+  patch: Type.Partial(Type.Object({
+    width: Type.Number({ minimum: 240 }),
+    minHeight: Type.Number({ minimum: 240 })
+  }), { minProperties: 1 })
+});
+const SetPageGuidesCommandBody = Type.Object({
+  kind: Type.Literal("set-page-guides"),
+  pageId: Type.String({ minLength: 1 }),
+  patch: Type.Partial(PageGuidesSchema, { minProperties: 1 })
+});
 const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
   commands: Type.Array(Type.Union([
@@ -115,7 +149,10 @@ const CommandsBody = Type.Object({
     SetTextCommandBody,
     SetWidgetStyleCommandBody,
     SetPictureContentCommandBody,
-    SetGeometryCommandBody
+    SetGeometryCommandBody,
+    SetPageBackgroundCommandBody,
+    SetPageLayoutCommandBody,
+    SetPageGuidesCommandBody
   ]), { minItems: 1 })
 });
 const PublishBody = Type.Object({ expectedVersion: Type.Integer({ minimum: 0 }) });
@@ -217,14 +254,54 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     const identity = await getSession(request);
     const projects = await dependencies.projects.listProjects(identity.workspaceId);
     return {
-      projects: projects.map(({ id, name, slug, draftVersion, publishedRevisionId }) => ({
+      projects: projects.map(({ id, collectionId, name, slug, draftDocument, draftVersion, publishedRevisionId, updatedAt }) => ({
         id,
+        collectionId,
         name,
         slug,
+        previewPageSlug: draftDocument.pages[0]?.slug ?? "index",
         draftVersion,
-        publishedRevisionId
+        publishedRevisionId,
+        updatedAt
       }))
     };
+  });
+
+  app.post("/api/projects", { schema: { body: CreateProjectBody } }, async (request, reply) => {
+    const identity = await getSession(request);
+    const body = request.body as { name: string; collectionId: string | null };
+    const project = await dependencies.projects.createProject({ workspaceId: identity.workspaceId, ...body });
+    return reply.code(201).send({ project });
+  });
+
+  app.patch("/api/projects/:projectId", { schema: { body: MoveProjectBody } }, async (request) => {
+    const identity = await getSession(request);
+    const { projectId } = request.params as { projectId: string };
+    const { collectionId } = request.body as { collectionId: string | null };
+    return {
+      project: await dependencies.projects.moveProjectToCollection({ workspaceId: identity.workspaceId, projectId, collectionId })
+    };
+  });
+
+  app.get("/api/collections", async (request) => {
+    const identity = await getSession(request);
+    const [collections, projects] = await Promise.all([
+      dependencies.projects.listCollections(identity.workspaceId),
+      dependencies.projects.listProjects(identity.workspaceId)
+    ]);
+    return {
+      collections: collections.map((collection) => ({
+        ...collection,
+        projectCount: projects.filter((project) => project.collectionId === collection.id).length
+      }))
+    };
+  });
+
+  app.post("/api/collections", { schema: { body: CreateCollectionBody } }, async (request, reply) => {
+    const identity = await getSession(request);
+    const { name } = request.body as { name: string };
+    const collection = await dependencies.projects.createCollection(identity.workspaceId, name);
+    return reply.code(201).send({ collection });
   });
 
   app.get("/api/projects/:projectId/draft", async (request) => {
@@ -264,6 +341,23 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     return reply.code(201).send({ asset: toAssetResponse(asset) });
   });
 
+  app.get("/api/assets/videos", async (request) => {
+    const identity = await getSession(request);
+    return { assets: await dependencies.assets.listReadyVideos(identity.workspaceId) };
+  });
+
+  app.post("/api/assets/videos", async (request, reply) => {
+    const identity = await getSession(request);
+    const upload = await request.file();
+    if (!upload) throw new AssetValidationError("Choose one MP4 video to upload");
+    const asset = await dependencies.assets.uploadMp4Video({
+      workspaceId: identity.workspaceId,
+      userId: identity.userId,
+      file: upload.file
+    });
+    return reply.code(201).send({ asset: toVideoAssetResponse(asset) });
+  });
+
   app.get("/api/media/:assetVersionId/:width.webp", async (request, reply) => {
     const identity = await getSession(request);
     const { assetVersionId, width } = request.params as { assetVersionId: string; width: string };
@@ -271,6 +365,15 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     if (!media) return reply.code(404).send({ error: "Image variant was not found in this workspace" });
     reply.header("cache-control", "private, no-store");
     return reply.type("image/webp").send(media.body);
+  });
+
+  app.get("/api/media/:assetVersionId/source.mp4", async (request, reply) => {
+    const identity = await getSession(request);
+    const { assetVersionId } = request.params as { assetVersionId: string };
+    const media = await dependencies.assets.getPrivateSource(identity.workspaceId, assetVersionId);
+    if (!media) return reply.code(404).send({ error: "Video was not found in this workspace" });
+    reply.header("cache-control", "private, no-store");
+    return reply.type("video/mp4").send(media.body);
   });
 
   app.post("/api/projects/:projectId/publish", { schema: { body: PublishBody } }, async (request) => {
@@ -300,6 +403,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       page,
       assets,
       assetUrlFor: privateAssetUrl,
+      videoUrlFor: privateVideoUrl,
       canonicalUrl: `${requestOrigin(request)}/api/preview/${projectId}/${pageSlug}`,
       language: project.draftDocument.settings.language,
       preview: true
@@ -317,6 +421,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       page: published.page,
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
+      videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}`,
       language: published.revision.document.settings.language
     }));
@@ -333,6 +438,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       page: published.page,
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
+      videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
       language: published.revision.document.settings.language
     }));
@@ -346,12 +452,26 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     return reply.type("image/webp").send(media.body);
   });
 
+  app.get("/media/:assetVersionId/source.mp4", async (request, reply) => {
+    const { assetVersionId } = request.params as { assetVersionId: string };
+    const media = await dependencies.assets.getPublicSource(assetVersionId);
+    if (!media) return reply.code(404).send({ error: "Published video was not found" });
+    reply.header("cache-control", "public, max-age=31536000, immutable");
+    return reply.type("video/mp4").send(media.body);
+  });
+
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof DraftConflictError) {
       return reply.code(409).send({ error: error.message, actualVersion: error.actualVersion });
     }
     if (error instanceof ProjectNotFoundError) {
       return reply.code(404).send({ error: error.message });
+    }
+    if (error instanceof ProjectCollectionNotFoundError) {
+      return reply.code(404).send({ error: error.message });
+    }
+    if (error instanceof ProjectValidationError) {
+      return reply.code(400).send({ error: error.message });
     }
     if (error instanceof AuthenticationError) {
       return reply.code(401).send({ error: error.message });
@@ -366,7 +486,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       return reply.code(400).send({ error: error.message });
     }
     if (hasMultipartLimitError(error)) {
-      return reply.code(400).send({ error: "Image upload exceeds the 25 MB limit" });
+      return reply.code(400).send({ error: "Media upload exceeds the 25 MB limit" });
     }
     if (hasRequestValidation(error)) {
       return reply.code(400).send({ error: "Request validation failed" });
@@ -394,11 +514,24 @@ const publicAssetUrl = (asset: { assetVersionId: string }, width: number): strin
 const privateAssetUrl = (asset: { assetVersionId: string }, width: number): string =>
   `/api/media/${encodeURIComponent(asset.assetVersionId)}/${width}.webp`;
 
+const publicVideoUrl = (asset: { assetVersionId: string }): string =>
+  `/media/${encodeURIComponent(asset.assetVersionId)}/source.mp4`;
+
+const privateVideoUrl = (asset: { assetVersionId: string }): string =>
+  `/api/media/${encodeURIComponent(asset.assetVersionId)}/source.mp4`;
+
 const toAssetResponse = (asset: { assetVersionId: string; width: number; height: number; variants: { width: number; height: number }[] }) => ({
+  kind: "image" as const,
   assetVersionId: asset.assetVersionId,
   width: asset.width,
   height: asset.height,
   variants: asset.variants
+});
+
+const toVideoAssetResponse = (asset: { assetVersionId: string }) => ({
+  kind: "video" as const,
+  assetVersionId: asset.assetVersionId,
+  mimeType: "video/mp4" as const
 });
 
 const hasRequestValidation = (error: unknown): error is { validation: unknown } =>

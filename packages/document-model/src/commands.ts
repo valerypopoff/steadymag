@@ -3,6 +3,8 @@ import { getFont, type FontId } from "@steadymag/font-catalog";
 import type {
   Geometry,
   LayoutName,
+  PageBackground,
+  PageGuides,
   PictureWidget,
   ProjectDocument,
   ShapeWidget,
@@ -80,12 +82,34 @@ export interface SetGeometryCommand {
   patch: GeometryPatch;
 }
 
+export interface SetPageBackgroundCommand {
+  kind: "set-page-background";
+  pageId: string;
+  background: PageBackground;
+}
+
+export interface SetPageLayoutCommand {
+  kind: "set-page-layout";
+  pageId: string;
+  layout: LayoutName;
+  patch: { width?: number; minHeight?: number };
+}
+
+export interface SetPageGuidesCommand {
+  kind: "set-page-guides";
+  pageId: string;
+  patch: Partial<PageGuides>;
+}
+
 export type ProjectCommand =
   | CreateWidgetCommand
   | SetTextCommand
   | SetWidgetStyleCommand
   | SetPictureContentCommand
-  | SetGeometryCommand;
+  | SetGeometryCommand
+  | SetPageBackgroundCommand
+  | SetPageLayoutCommand
+  | SetPageGuidesCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
@@ -99,6 +123,19 @@ export const applyCommands = (
     const page = document.pages.find((candidate) => candidate.id === command.pageId);
     if (!page) {
       throw new DocumentValidationError(`Unknown page id: ${command.pageId}`);
+    }
+    if (command.kind === "set-page-background") {
+      validatePageBackground(command.background);
+      page.background = structuredClone(command.background);
+      continue;
+    }
+    if (command.kind === "set-page-layout") {
+      applyPageLayoutCommand(page, command);
+      continue;
+    }
+    if (command.kind === "set-page-guides") {
+      applyPageGuidesCommand(page, command);
+      continue;
     }
     if (command.kind === "create-widget") {
       if (page.widgets.some((candidate) => candidate.id === command.widget.id)) {
@@ -141,6 +178,47 @@ export const applyCommands = (
 
   validateProjectDocument(document);
   return document;
+};
+
+const validatePageBackground = (background: PageBackground): void => {
+  if (background.type === "color") {
+    assertHexColor("Page background color", background.color);
+    return;
+  }
+  if (background.type === "slideshow") {
+    if (background.assetVersionIds.length === 0 || background.assetVersionIds.length > 20) {
+      throw new DocumentValidationError("Background slideshow requires between 1 and 20 images");
+    }
+    background.assetVersionIds.forEach((id) => assertNonEmptyString("Background slideshow asset version id", id));
+    assertFiniteAtLeast("Background slideshow interval", background.intervalMs, 1_000);
+    if (background.intervalMs > 60_000) throw new DocumentValidationError("Background slideshow interval must be at most 60000");
+    assertFocalPoint(background.focalPoint);
+    return;
+  }
+  assertNonEmptyString("Page background asset version id", background.assetVersionId);
+  if (background.type === "image") {
+    assertFocalPoint(background.focalPoint);
+    if (background.color !== undefined) assertHexColor("Background image base color", background.color);
+    if (background.opacity !== undefined) assertOpacity("Background image opacity", background.opacity);
+  }
+};
+
+const applyPageLayoutCommand = (page: ProjectDocument["pages"][number], command: SetPageLayoutCommand): void => {
+  if (command.patch.width === undefined && command.patch.minHeight === undefined) {
+    throw new DocumentValidationError("Page layout commands require width or minHeight");
+  }
+  if (command.patch.width !== undefined) assertFiniteAtLeast("Page layout width", command.patch.width, 240);
+  if (command.patch.minHeight !== undefined) assertFiniteAtLeast("Page layout height", command.patch.minHeight, 240);
+  if (command.layout === "desktop") {
+    page.canvas = { ...page.canvas, ...command.patch };
+  } else {
+    page.mobileCanvasOverride = { ...page.mobileCanvasOverride, ...command.patch };
+  }
+};
+
+const applyPageGuidesCommand = (page: ProjectDocument["pages"][number], command: SetPageGuidesCommand): void => {
+  if (Object.keys(command.patch).length === 0) throw new DocumentValidationError("Page guide commands require at least one setting");
+  page.guides = { ...page.guides, ...command.patch };
 };
 
 const applyStyleCommand = (widget: Widget, command: SetWidgetStyleCommand): void => {
@@ -304,6 +382,11 @@ const assertFinite = (label: string, value: number): void => {
 const assertFiniteAtLeast = (label: string, value: number, minimum: number): void => {
   assertFinite(label, value);
   if (value < minimum) throw new DocumentValidationError(`${label} must be at least ${minimum}`);
+};
+
+const assertOpacity = (label: string, value: number): void => {
+  assertFinite(label, value);
+  if (value < 0 || value > 1) throw new DocumentValidationError(`${label} must be between 0 and 1`);
 };
 
 const assertNonEmptyString = (label: string, value: string): void => {

@@ -4,7 +4,7 @@ import {
   applyCommands,
   assetRenderContextFromManifest,
   DocumentValidationError,
-  pictureAssetVersionIds,
+  referencedAssetVersionIds,
   resolvePage,
   validateProjectDocument,
   type AssetManifest,
@@ -19,11 +19,22 @@ import { createFieldNotesDocument } from "@steadymag/test-fixtures";
 export interface ProjectRecord {
   id: string;
   workspaceId: string;
+  collectionId: string | null;
   name: string;
   slug: string;
   draftDocument: ProjectDocument;
   draftVersion: number;
   publishedRevisionId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ProjectCollectionRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface PublishedRevisionRecord {
@@ -44,6 +55,10 @@ export interface ProjectRepository {
   create(project: ProjectRecord): Promise<ProjectRecord>;
   list(workspaceId: string): Promise<ProjectRecord[]>;
   get(workspaceId: string, projectId: string): Promise<ProjectRecord | null>;
+  createCollection(collection: ProjectCollectionRecord): Promise<ProjectCollectionRecord>;
+  listCollections(workspaceId: string): Promise<ProjectCollectionRecord[]>;
+  getCollection(workspaceId: string, collectionId: string): Promise<ProjectCollectionRecord | null>;
+  moveToCollection(input: { workspaceId: string; projectId: string; collectionId: string | null }): Promise<ProjectRecord | null>;
   saveDraftIfVersion(input: {
     workspaceId: string;
     projectId: string;
@@ -70,6 +85,20 @@ export class ProjectNotFoundError extends Error {
   }
 }
 
+export class ProjectCollectionNotFoundError extends Error {
+  public constructor() {
+    super("Collection was not found in this workspace");
+    this.name = "ProjectCollectionNotFoundError";
+  }
+}
+
+export class ProjectValidationError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ProjectValidationError";
+  }
+}
+
 export class DraftConflictError extends Error {
   public constructor(public readonly actualVersion: number) {
     super("Draft was changed by another save. Reload before retrying.");
@@ -87,19 +116,76 @@ export class ProjectService {
     const id = randomUUID();
     const document = createFieldNotesDocument(seedAssetVersionId);
     document.id = id;
+    const now = new Date();
     return this.repository.create({
       id,
       workspaceId,
+      collectionId: null,
       name: document.name,
       slug: document.slug,
       draftDocument: document,
       draftVersion: 0,
-      publishedRevisionId: null
+      publishedRevisionId: null,
+      createdAt: now,
+      updatedAt: now
     });
+  }
+
+  public async createProject(input: {
+    workspaceId: string;
+    name: string;
+    collectionId: string | null;
+  }): Promise<ProjectRecord> {
+    const name = normalizeLibraryName(input.name, "Project name");
+    await this.assertCollection(input.workspaceId, input.collectionId);
+    const id = randomUUID();
+    const slug = `${slugify(name)}-${id.slice(0, 8)}`;
+    const now = new Date();
+    return this.repository.create({
+      id,
+      workspaceId: input.workspaceId,
+      collectionId: input.collectionId,
+      name,
+      slug,
+      draftDocument: createBlankDocument(id, name, slug),
+      draftVersion: 0,
+      publishedRevisionId: null,
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  public async createCollection(workspaceId: string, rawName: string): Promise<ProjectCollectionRecord> {
+    const name = normalizeLibraryName(rawName, "Collection name");
+    const now = new Date();
+    return this.repository.createCollection({ id: randomUUID(), workspaceId, name, createdAt: now, updatedAt: now });
+  }
+
+  public listCollections(workspaceId: string): Promise<ProjectCollectionRecord[]> {
+    return this.repository.listCollections(workspaceId);
+  }
+
+  public async moveProjectToCollection(input: {
+    workspaceId: string;
+    projectId: string;
+    collectionId: string | null;
+  }): Promise<ProjectRecord> {
+    await this.getDraft(input.workspaceId, input.projectId);
+    await this.assertCollection(input.workspaceId, input.collectionId);
+    const moved = await this.repository.moveToCollection(input);
+    if (!moved) throw new ProjectNotFoundError();
+    return moved;
   }
 
   public listProjects(workspaceId: string): Promise<ProjectRecord[]> {
     return this.repository.list(workspaceId);
+  }
+
+  private async assertCollection(workspaceId: string, collectionId: string | null): Promise<void> {
+    if (collectionId === null) return;
+    if (!await this.repository.getCollection(workspaceId, collectionId)) {
+      throw new ProjectCollectionNotFoundError();
+    }
   }
 
   public async getDraft(workspaceId: string, projectId: string): Promise<ProjectRecord> {
@@ -179,7 +265,7 @@ export class ProjectService {
       createdByUserId: input.createdByUserId,
       document: current.draftDocument,
       assetManifest,
-      assetVersionIds: pictureAssetVersionIds(current.draftDocument),
+      assetVersionIds: referencedAssetVersionIds(current.draftDocument),
       metadata: buildPublishMetadata(current.draftDocument)
     });
     if (!published) {
@@ -227,3 +313,37 @@ const validatePictureAccessibility = (document: ProjectDocument): void => {
     }
   }
 };
+
+const normalizeLibraryName = (rawName: string, label: string): string => {
+  const name = rawName.trim().replace(/\s+/g, " ");
+  if (name.length < 1 || name.length > 100) {
+    throw new ProjectValidationError(`${label} must contain between 1 and 100 characters`);
+  }
+  return name;
+};
+
+const slugify = (name: string): string => name
+  .normalize("NFKD")
+  .toLowerCase()
+  .replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, "-")
+  .replace(/^-+|-+$/g, "") || "project";
+
+const createBlankDocument = (id: string, name: string, slug: string): ProjectDocument => ({
+  schemaVersion: 3,
+  id,
+  name,
+  slug,
+  settings: { language: "en" },
+  pages: [{
+    id: randomUUID(),
+    title: "Home",
+    slug: "index",
+    metadata: { title: name, description: "" },
+    canvas: { width: 1440, minHeight: 900, background: "#f2f0ec" },
+    mobileCanvasOverride: { width: 390, minHeight: 760 },
+    background: { type: "color", color: "#f2f0ec" },
+    guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
+    widgets: []
+  }]
+});

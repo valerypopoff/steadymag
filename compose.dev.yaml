@@ -1,0 +1,31 @@
+# Dependencies for host-process development only. `npm run dev` runs the App
+# and Studio on the host, while this file keeps stateful services isolated from
+# the production-like `docker compose up --build` stack.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: steadymag
+      POSTGRES_USER: steadymag
+      POSTGRES_PASSWORD: steadymag-development-only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.91
+    command: server -dir=/data -s3 -s3.port=8333
+    ports:
+      - "127.0.0.1:58333:8333"
+    volumes:
+      - media-data:/data
+
+volumes:
+  postgres-data:
+  media-data:

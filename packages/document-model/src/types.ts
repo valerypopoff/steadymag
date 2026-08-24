@@ -125,6 +125,52 @@ export const CanvasSchema = Type.Object({
 });
 export type Canvas = Static<typeof CanvasSchema>;
 
+const BackgroundFitSchema = Type.Union([Type.Literal("cover"), Type.Literal("contain")]);
+const FocalPointSchema = Type.Object({
+  x: Type.Number({ minimum: 0, maximum: 1 }),
+  y: Type.Number({ minimum: 0, maximum: 1 })
+});
+
+export const PageBackgroundSchema = Type.Union([
+  Type.Object({
+    type: Type.Literal("color"),
+    color: Type.String()
+  }),
+  Type.Object({
+    type: Type.Literal("image"),
+    assetVersionId: Type.String({ minLength: 1 }),
+    fit: BackgroundFitSchema,
+    focalPoint: FocalPointSchema,
+    // Optional so schema-v3 image backgrounds remain valid; new image choices
+    // always persist both values and therefore retain their solid base layer.
+    color: Type.Optional(Type.String()),
+    opacity: Type.Optional(Type.Number({ minimum: 0, maximum: 1 }))
+  }),
+  Type.Object({
+    type: Type.Literal("slideshow"),
+    assetVersionIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 20 }),
+    fit: BackgroundFitSchema,
+    focalPoint: FocalPointSchema,
+    intervalMs: Type.Integer({ minimum: 1_000, maximum: 60_000 })
+  }),
+  Type.Object({
+    type: Type.Literal("video"),
+    assetVersionId: Type.String({ minLength: 1 }),
+    fit: BackgroundFitSchema
+  })
+]);
+export type PageBackground = Static<typeof PageBackgroundSchema>;
+
+export const PageGuidesSchema = Type.Object({
+  showVertical: Type.Boolean(),
+  showHorizontal: Type.Boolean(),
+  columns: Type.Integer({ minimum: 1, maximum: 24 }),
+  gutter: Type.Number({ minimum: 0, maximum: 200 }),
+  margin: Type.Number({ minimum: 0, maximum: 1_000 }),
+  horizontalStep: Type.Number({ minimum: 4, maximum: 500 })
+});
+export type PageGuides = Static<typeof PageGuidesSchema>;
+
 export const PageSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   title: Type.String({ minLength: 1 }),
@@ -135,12 +181,14 @@ export const PageSchema = Type.Object({
   }),
   canvas: CanvasSchema,
   mobileCanvasOverride: Type.Optional(Type.Partial(CanvasSchema)),
+  background: PageBackgroundSchema,
+  guides: PageGuidesSchema,
   widgets: Type.Array(WidgetSchema)
 });
 export type Page = Static<typeof PageSchema>;
 
 export const ProjectDocumentSchema = Type.Object({
-  schemaVersion: Type.Literal(2),
+  schemaVersion: Type.Literal(3),
   id: Type.String({ minLength: 1 }),
   name: Type.String({ minLength: 1 }),
   slug: SlugSchema,
@@ -157,17 +205,27 @@ export interface AssetVariant {
 }
 
 export interface PictureAssetManifestEntry {
+  kind: "image";
   assetVersionId: string;
   width: number;
   height: number;
   variants: AssetVariant[];
 }
 
-export interface AssetManifest {
-  images: PictureAssetManifestEntry[];
+export interface VideoAssetManifestEntry {
+  kind: "video";
+  assetVersionId: string;
+  mimeType: "video/mp4";
 }
 
-export type AssetRenderContext = Readonly<Record<string, PictureAssetManifestEntry>>;
+export type MediaAssetManifestEntry = PictureAssetManifestEntry | VideoAssetManifestEntry;
+
+export interface AssetManifest {
+  images: PictureAssetManifestEntry[];
+  videos: VideoAssetManifestEntry[];
+}
+
+export type AssetRenderContext = Readonly<Record<string, MediaAssetManifestEntry>>;
 
 export interface ResolvedWidgetBase {
   id: string;
@@ -188,6 +246,8 @@ export interface ResolvedPage {
   slug: string;
   metadata: Page["metadata"];
   canvas: Canvas;
+  background: PageBackground;
+  guides: PageGuides;
   layout: LayoutName;
   widgets: ResolvedWidget[];
 }

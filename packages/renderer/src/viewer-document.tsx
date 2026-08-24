@@ -4,12 +4,13 @@ import type { ResolvedPage } from "@steadymag/document-model";
 
 import type { AssetRenderContext } from "@steadymag/document-model";
 
-import { type AssetUrlFor, ViewerPage, viewerDocumentCss } from "./viewer-page.js";
+import { type AssetUrlFor, type VideoUrlFor, ViewerPage, viewerDocumentCss } from "./viewer-page.js";
 
 export interface ViewerDocumentOptions {
   page: ResolvedPage;
   assets?: AssetRenderContext;
   assetUrlFor?: AssetUrlFor;
+  videoUrlFor?: VideoUrlFor;
   canonicalUrl: string;
   language?: string;
   preview?: boolean;
@@ -19,13 +20,14 @@ export const renderViewerDocument = ({
   page,
   assets = {},
   assetUrlFor,
+  videoUrlFor,
   canonicalUrl,
   language = "en",
   preview = false
 }: ViewerDocumentOptions): string => {
   const previewMeta = preview ? '<meta name="robots" content="noindex, nofollow">' : "";
   const pageMarkup = renderToStaticMarkup(
-    <ViewerPage {...(assetUrlFor ? { assetUrlFor } : {})} assets={assets} page={page} />
+    <ViewerPage {...(assetUrlFor ? { assetUrlFor } : {})} {...(videoUrlFor ? { videoUrlFor } : {})} assets={assets} page={page} />
   );
 
   return `<!doctype html>

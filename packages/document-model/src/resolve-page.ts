@@ -47,6 +47,8 @@ export const resolvePageUnchecked = (
     slug: page.slug,
     metadata: page.metadata,
     canvas,
+    background: page.background,
+    guides: page.guides,
     layout,
     widgets: page.widgets
       .map((widget) => resolveWidget(widget, layout))

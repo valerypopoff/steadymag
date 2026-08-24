@@ -25,11 +25,24 @@ export const workspaceMembers = pgTable(
   (table) => [primaryKey({ columns: [table.workspaceId, table.userId] })]
 );
 
+export const projectCollections = pgTable(
+  "project_collections",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
+  },
+  (table) => [index("project_collections_workspace_updated_at_index").on(table.workspaceId, table.updatedAt)]
+);
+
 export const projects = pgTable(
   "projects",
   {
     id: text("id").primaryKey(),
     workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    collectionId: text("collection_id").references(() => projectCollections.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     draftDocument: jsonb("draft_document").notNull(),
@@ -38,7 +51,10 @@ export const projects = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
   },
-  (table) => [uniqueIndex("projects_slug_unique").on(table.slug)]
+  (table) => [
+    uniqueIndex("projects_slug_unique").on(table.slug),
+    index("projects_workspace_collection_updated_at_index").on(table.workspaceId, table.collectionId, table.updatedAt)
+  ]
 );
 
 export const projectRevisions = pgTable(

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { resolvePage } from "@steadymag/document-model";
 import { createFieldNotesDocument } from "@steadymag/test-fixtures";
 
 import { renderViewerDocument, viewerCss, viewerDocumentCss, viewerPageCss } from "./index.js";
+import { ViewerPage } from "./viewer-page.js";
 
 describe("Viewer document", () => {
   it("renders semantic text and no Studio bundle", () => {
@@ -60,6 +62,7 @@ describe("Viewer document", () => {
       canonicalUrl: "http://viewer.localhost/p/field-notes",
       assets: {
         [picture.content.assetVersionId]: {
+          kind: "image",
           assetVersionId: picture.content.assetVersionId,
           width: 800,
           height: 900,
@@ -73,5 +76,69 @@ describe("Viewer document", () => {
     expect(html).toContain('sizes="588px"');
     expect(html).toContain('--sm-object-position:20% 80%');
     expect(html).not.toContain("fixture-aurora.svg");
+  });
+
+  it("renders viewport-wide slideshow and self-hosted video backgrounds", () => {
+    const document = createFieldNotesDocument();
+    const pageDocument = document.pages[0]!;
+    pageDocument.background = {
+      type: "slideshow",
+      assetVersionIds: ["background-one", "background-two"],
+      fit: "cover",
+      focalPoint: { x: 0.3, y: 0.7 },
+      intervalMs: 4_000
+    };
+    const assets = {
+      "background-one": { kind: "image" as const, assetVersionId: "background-one", width: 1_600, height: 900, variants: [{ width: 1_280, height: 720 }] },
+      "background-two": { kind: "image" as const, assetVersionId: "background-two", width: 1_600, height: 900, variants: [{ width: 1_280, height: 720 }] },
+      "background-video": { kind: "video" as const, assetVersionId: "background-video", mimeType: "video/mp4" as const }
+    };
+    const slideshow = renderViewerDocument({ page: resolvePage(document, "index", "desktop"), assets, canonicalUrl: "http://viewer.localhost/p/field-notes" });
+    expect(slideshow).toContain("sm-background-slide");
+    expect(slideshow).toContain("--sm-background-position:30% 70%");
+    expect(slideshow).toContain("/media/background-two/1280.webp");
+
+    pageDocument.background = { type: "video", assetVersionId: "background-video", fit: "contain" };
+    const video = renderViewerDocument({ page: resolvePage(document, "index", "desktop"), assets, canonicalUrl: "http://viewer.localhost/p/field-notes" });
+    expect(video).toContain('<video autoPlay="" loop="" muted="" playsInline="" src="/media/background-video/source.mp4"></video>');
+    expect(video).toContain("--sm-background-fit:contain");
+  });
+
+  it("composites an image background over its retained solid colour", () => {
+    const document = createFieldNotesDocument();
+    document.pages[0]!.background = {
+      type: "image",
+      assetVersionId: "background-image",
+      fit: "cover",
+      focalPoint: { x: 0.5, y: 0.5 },
+      color: "#3478a8",
+      opacity: 0.35
+    };
+    const html = renderViewerDocument({
+      page: resolvePage(document, "index", "desktop"),
+      assets: {
+        "background-image": {
+          kind: "image",
+          assetVersionId: "background-image",
+          width: 1_600,
+          height: 900,
+          variants: [{ width: 1_280, height: 720 }]
+        }
+      },
+      canonicalUrl: "http://viewer.localhost/p/field-notes"
+    });
+
+    expect(viewerCss).toContain(".sm-background-image { opacity: var(--sm-background-opacity, 1); }");
+    expect(html).toContain("--sm-background-color:#3478a8");
+    expect(html).toContain("--sm-background-opacity:0.35");
+    expect(html).toContain('class="sm-background-image"');
+  });
+
+  it("can omit its backdrop when embedded by the Canvas", () => {
+    const page = resolvePage(createFieldNotesDocument(), "index", "desktop");
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={page} />);
+
+    expect(markup).not.toContain("sm-page-background");
+    expect(markup).toContain('class="sm-canvas"');
   });
 });

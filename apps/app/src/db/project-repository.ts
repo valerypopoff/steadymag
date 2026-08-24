@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import { migrateProjectDocument, type AssetManifest, type ProjectDocument } from "@steadymag/document-model";
 
 import type { Database } from "./client.js";
-import { projectRevisionAssets, projectRevisions, projects } from "./schema.js";
-import type { ProjectRecord, ProjectRepository, PublishedRevisionRecord } from "../services/project-service.js";
+import { projectCollections, projectRevisionAssets, projectRevisions, projects } from "./schema.js";
+import type {
+  ProjectCollectionRecord,
+  ProjectRecord,
+  ProjectRepository,
+  PublishedRevisionRecord
+} from "../services/project-service.js";
 
 export class PostgresProjectRepository implements ProjectRepository {
   public constructor(private readonly database: Database["db"]) {}
@@ -15,11 +20,14 @@ export class PostgresProjectRepository implements ProjectRepository {
     const [created] = await this.database.insert(projects).values({
       id: project.id,
       workspaceId: project.workspaceId,
+      collectionId: project.collectionId,
       name: project.name,
       slug: project.slug,
       draftDocument: project.draftDocument,
       draftVersion: project.draftVersion,
-      publishedRevisionId: project.publishedRevisionId
+      publishedRevisionId: project.publishedRevisionId,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt
     }).returning();
     if (!created) {
       throw new Error("Project insert returned no row");
@@ -30,7 +38,7 @@ export class PostgresProjectRepository implements ProjectRepository {
   public async list(workspaceId: string): Promise<ProjectRecord[]> {
     const rows = await this.database.select().from(projects)
       .where(eq(projects.workspaceId, workspaceId))
-      .orderBy(asc(projects.updatedAt));
+      .orderBy(desc(projects.updatedAt));
     return rows.map(toProjectRecord);
   }
 
@@ -39,6 +47,41 @@ export class PostgresProjectRepository implements ProjectRepository {
       .where(and(eq(projects.workspaceId, workspaceId), eq(projects.id, projectId)))
       .limit(1);
     return row ? toProjectRecord(row) : null;
+  }
+
+  public async createCollection(collection: ProjectCollectionRecord): Promise<ProjectCollectionRecord> {
+    const [created] = await this.database.insert(projectCollections).values(collection).returning();
+    if (!created) throw new Error("Collection insert returned no row");
+    return created;
+  }
+
+  public async listCollections(workspaceId: string): Promise<ProjectCollectionRecord[]> {
+    return this.database.select().from(projectCollections)
+      .where(eq(projectCollections.workspaceId, workspaceId))
+      .orderBy(desc(projectCollections.updatedAt));
+  }
+
+  public async getCollection(workspaceId: string, collectionId: string): Promise<ProjectCollectionRecord | null> {
+    const [collection] = await this.database.select().from(projectCollections).where(and(
+      eq(projectCollections.workspaceId, workspaceId),
+      eq(projectCollections.id, collectionId)
+    )).limit(1);
+    return collection ?? null;
+  }
+
+  public async moveToCollection(input: {
+    workspaceId: string;
+    projectId: string;
+    collectionId: string | null;
+  }): Promise<ProjectRecord | null> {
+    const [project] = await this.database.update(projects).set({
+      collectionId: input.collectionId,
+      updatedAt: new Date()
+    }).where(and(
+      eq(projects.workspaceId, input.workspaceId),
+      eq(projects.id, input.projectId)
+    )).returning();
+    return project ? toProjectRecord(project) : null;
   }
 
   public async saveDraftIfVersion(input: {
@@ -153,9 +196,12 @@ export class PostgresProjectRepository implements ProjectRepository {
 const toProjectRecord = (row: typeof projects.$inferSelect): ProjectRecord => ({
   id: row.id,
   workspaceId: row.workspaceId,
+  collectionId: row.collectionId,
   name: row.name,
   slug: row.slug,
   draftDocument: migrateProjectDocument(row.draftDocument),
   draftVersion: row.draftVersion,
-  publishedRevisionId: row.publishedRevisionId
+  publishedRevisionId: row.publishedRevisionId,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt
 });

@@ -7,6 +7,7 @@ import type { AssetManifest, ProjectDocument } from "@steadymag/document-model";
 import {
   DraftConflictError,
   type AssetManifestResolver,
+  type ProjectCollectionRecord,
   type ProjectRecord,
   type ProjectRepository,
   ProjectService,
@@ -15,6 +16,7 @@ import {
 
 class InMemoryProjectRepository implements ProjectRepository {
   private readonly projects = new Map<string, ProjectRecord>();
+  private readonly collections = new Map<string, ProjectCollectionRecord>();
   private readonly revisions = new Map<string, PublishedRevisionRecord>();
 
   public async create(project: ProjectRecord): Promise<ProjectRecord> {
@@ -29,6 +31,32 @@ class InMemoryProjectRepository implements ProjectRepository {
   public async get(workspaceId: string, projectId: string): Promise<ProjectRecord | null> {
     const project = this.projects.get(projectId);
     return project?.workspaceId === workspaceId ? clone(project) : null;
+  }
+
+  public async createCollection(collection: ProjectCollectionRecord): Promise<ProjectCollectionRecord> {
+    this.collections.set(collection.id, clone(collection));
+    return clone(collection);
+  }
+
+  public async listCollections(workspaceId: string): Promise<ProjectCollectionRecord[]> {
+    return [...this.collections.values()].filter((collection) => collection.workspaceId === workspaceId).map(clone);
+  }
+
+  public async getCollection(workspaceId: string, collectionId: string): Promise<ProjectCollectionRecord | null> {
+    const collection = this.collections.get(collectionId);
+    return collection?.workspaceId === workspaceId ? clone(collection) : null;
+  }
+
+  public async moveToCollection(input: {
+    workspaceId: string;
+    projectId: string;
+    collectionId: string | null;
+  }): Promise<ProjectRecord | null> {
+    const project = await this.get(input.workspaceId, input.projectId);
+    if (!project) return null;
+    const moved = { ...project, collectionId: input.collectionId, updatedAt: new Date() };
+    this.projects.set(project.id, clone(moved));
+    return clone(moved);
   }
 
   public async saveDraftIfVersion(input: {
@@ -85,6 +113,39 @@ class InMemoryProjectRepository implements ProjectRepository {
 }
 
 describe("ProjectService", () => {
+  it("creates a blank project in a workspace collection and can move it back to the root", async () => {
+    const service = createProjectService();
+    const collection = await service.createCollection("workspace-1", "Campaigns");
+    const project = await service.createProject({
+      workspaceId: "workspace-1",
+      name: "Launch story",
+      collectionId: collection.id
+    });
+
+    expect(project.collectionId).toBe(collection.id);
+    expect(project.draftDocument.pages).toHaveLength(1);
+    expect(project.draftDocument.pages[0]?.widgets).toEqual([]);
+    expect(project.slug).toMatch(/^launch-story-/);
+
+    const moved = await service.moveProjectToCollection({
+      workspaceId: "workspace-1",
+      projectId: project.id,
+      collectionId: null
+    });
+    expect(moved.collectionId).toBeNull();
+  });
+
+  it("does not let a project attach to another workspace's collection", async () => {
+    const service = createProjectService();
+    const foreignCollection = await service.createCollection("workspace-2", "Private");
+
+    await expect(service.createProject({
+      workspaceId: "workspace-1",
+      name: "Wrong workspace",
+      collectionId: foreignCollection.id
+    })).rejects.toThrow("Collection was not found in this workspace");
+  });
+
   it("keeps a published revision stable after later draft edits", async () => {
     const service = createProjectService();
     const project = await service.createSeededProject("workspace-1");
@@ -241,11 +302,13 @@ const testAssetManifestResolver: AssetManifestResolver = {
     }
     return {
       images: [...assetVersionIds].map((assetVersionId) => ({
+        kind: "image" as const,
         assetVersionId,
         width: 800,
         height: 900,
         variants: [{ width: 640, height: 720 }, { width: 800, height: 900 }]
-      }))
+      })),
+      videos: []
     };
   }
 };

@@ -228,6 +228,124 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Picture focal point values must be between 0 and 1"));
   });
 
+  it("migrates schema-v2 canvas colours into viewport backgrounds and guide defaults", () => {
+    const legacy = structuredClone(createDocument()) as unknown as {
+      schemaVersion: number;
+      pages: Array<Record<string, unknown> & { canvas: { background: string } }>;
+    };
+    legacy.schemaVersion = 2;
+    delete legacy.pages[0]!.background;
+    delete legacy.pages[0]!.guides;
+    legacy.pages[0]!.canvas.background = "#d75f63";
+
+    const migrated = migrateProjectDocument(legacy);
+    validateProjectDocument(migrated);
+    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.pages[0]).toMatchObject({
+      background: { type: "color", color: "#d75f63" },
+      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 }
+    });
+  });
+
+  it("gives legacy image backgrounds the canvas color and full opacity", () => {
+    const legacy = structuredClone(createDocument()) as unknown as {
+      schemaVersion: number;
+      pages: Array<Record<string, unknown> & { canvas: { background: string } }>;
+    };
+    legacy.schemaVersion = 2;
+    legacy.pages[0]!.canvas.background = "#d75f63";
+    legacy.pages[0]!.background = {
+      type: "image",
+      assetVersionId: "legacy-background",
+      fit: "cover",
+      focalPoint: { x: 0.5, y: 0.5 }
+    };
+
+    const migrated = migrateProjectDocument(legacy);
+    validateProjectDocument(migrated);
+    expect(migrated.pages[0]!.background).toMatchObject({
+      type: "image",
+      color: "#d75f63",
+      opacity: 1
+    });
+  });
+
+  it("authors viewport backgrounds, layout bounds, and editor guides through typed commands", () => {
+    const document = createDocument();
+    const changed = applyCommands(document, [{
+      kind: "set-page-background",
+      pageId: "page-index",
+      background: {
+        type: "slideshow",
+        assetVersionIds: ["image-one", "image-two"],
+        fit: "cover",
+        focalPoint: { x: 0.25, y: 0.75 },
+        intervalMs: 4_000
+      }
+    }, {
+      kind: "set-page-layout",
+      pageId: "page-index",
+      layout: "desktop",
+      patch: { width: 1_240, minHeight: 920 }
+    }, {
+      kind: "set-page-layout",
+      pageId: "page-index",
+      layout: "mobile",
+      patch: { width: 360, minHeight: 780 }
+    }, {
+      kind: "set-page-guides",
+      pageId: "page-index",
+      patch: { showVertical: true, showHorizontal: true, columns: 8, gutter: 24 }
+    }]);
+
+    expect(resolvePage(changed, "index", "desktop")).toMatchObject({
+      canvas: { width: 1_240, minHeight: 920 },
+      background: { type: "slideshow", assetVersionIds: ["image-one", "image-two"] },
+      guides: { showVertical: true, showHorizontal: true, columns: 8, gutter: 24 }
+    });
+    expect(resolvePage(changed, "index", "mobile").canvas).toMatchObject({ width: 360, minHeight: 780 });
+    expect(() => applyCommands(document, [{
+      kind: "set-page-layout",
+      pageId: "page-index",
+      layout: "desktop",
+      patch: { width: 120 }
+    }])).toThrow(new DocumentValidationError("Page layout width must be at least 240"));
+  });
+
+  it("retains an image background's solid base colour and bounded opacity", () => {
+    const document = createDocument();
+    const changed = applyCommands(document, [{
+      kind: "set-page-background",
+      pageId: "page-index",
+      background: {
+        type: "image",
+        assetVersionId: "background-image",
+        fit: "cover",
+        focalPoint: { x: 0.5, y: 0.5 },
+        color: "#3478a8",
+        opacity: 0.35
+      }
+    }]);
+
+    expect(resolvePage(changed, "index", "desktop").background).toMatchObject({
+      type: "image",
+      color: "#3478a8",
+      opacity: 0.35
+    });
+    expect(() => applyCommands(document, [{
+      kind: "set-page-background",
+      pageId: "page-index",
+      background: {
+        type: "image",
+        assetVersionId: "background-image",
+        fit: "cover",
+        focalPoint: { x: 0.5, y: 0.5 },
+        color: "#3478a8",
+        opacity: 1.01
+      }
+    }])).toThrow(new DocumentValidationError("Background image opacity must be between 0 and 1"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;
@@ -240,7 +358,7 @@ describe("project document resolution", () => {
 });
 
 const createDocument = (): ProjectDocument => ({
-  schemaVersion: 2,
+  schemaVersion: 3,
   id: "project-1",
   name: "Fixture",
   slug: "fixture",
@@ -251,6 +369,8 @@ const createDocument = (): ProjectDocument => ({
     slug: "index",
     metadata: { title: "Fixture", description: "Fixture description" },
     canvas: { width: 1000, minHeight: 800, background: "#fff" },
+    background: { type: "color", color: "#fff" },
+    guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
     widgets: [
       {
         id: "home-field", name: "Field", type: "shape", visible: true, layoutOverrides: {},
