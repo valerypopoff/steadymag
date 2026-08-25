@@ -37,6 +37,13 @@ does not substitute a generic Fit/Focal inspector for that reference interaction
 remains centered over that background; its width is layout-specific, its height
 can be dragged from the blue bottom diamond, and its optional vertical-column and
 horizontal-row guides are editor overlays that never enter published HTML.
+The Color panel also has a durable project-scoped palette: saving the current
+color exposes its four-circle library control, and its 22 fixed slots are shown
+as two large and two compact rows. Clicking a saved swatch applies it to the
+page background; dragging swaps it with another occupied slot or moves it into
+an empty one. The first release visibly reserves the adjacent **Global** label
+without pretending it is workspace data—workspace-wide tokens need their own
+permission and sharing model.
 Canvas reuses the Viewer widget renderer without nesting a second page backdrop,
 so translucent image backgrounds composite once, exactly as they do in Preview
 and published output.
@@ -49,23 +56,61 @@ library also ignores superseded refresh responses and releases its request
 ownership on unmount.
 
 The editor keeps the design canvas dominant and exposes floating Pages,
-Devices, Layers, Widgets, properties, project settings, and Preview controls.
-The working controls are backed by the existing document/API contract: select,
-drag, eight-handle resize, rotate, Arrow/Shift+Arrow nudge, zoom, Desktop/Mobile
+Devices, Layers, Widgets, Inspector, project settings, and Preview controls.
+The left dock deliberately uses drawn page, desktop-device, stacked-layer, and
+add-widget marks rather than text glyphs, with the compact rounded gray strip
+and circular home control proportioned to the Readymag reference controls.
+Every floating panel shares the exact width and horizontal edge of the dock that
+opened it. Its small lower pointer is derived from the source tab rather than
+being decorative, and a pointer-down anywhere outside a dock, panel, project
+or open asset tray dismisses the active panel. This keeps the controls
+compact and predictable without intercepting direct Canvas manipulation.
+The secondary dock keeps only drawn vertical-guide and slider/settings marks,
+plus a separate eye-shaped Preview control rather than text glyphs. Selecting
+a widget opens its properties directly, so it does not need a persistent dock
+tab. The Canvas is
+intentionally fixed at an actual **100%** scale with no zoom controller or
+visible project/draft-status chrome; draft notices remain available to assistive
+technology and automated checks. The working controls are backed by the
+existing document/API contract: select, drag, eight-handle resize, rotate,
+Arrow/Shift+Arrow nudge, Desktop/Mobile
 geometry, Text/Rectangle/Ellipse/Picture creation and inspection, local image
 upload, Preview, and immutable Publish. The Pages and Layers panels currently
-inspect existing document state; page lifecycle/reordering and layer
-reordering/group operations remain explicit planned work. Pictures support
+provide the first complete ordered-page loop: add a blank page, edit its visible
+title and custom URL in place, duplicate it with fresh page and widget IDs,
+drag pages into a new order, and delete any page except the final remaining
+one. Page changes are versioned typed commands, so their order and URLs survive
+reload and publish; the panel is not a client-only list. Page hierarchy, hidden
+states, inbound-link repair, and layer reordering/group operations remain
+explicit planned work. Pictures support
 local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
 `cover`/`contain`, and numeric focal point.
 The Background layer opens the page background controls, while the Guides tool
-edits centered width, columns, gutter, margin, horizontal step, and the two
-guide visibility toggles. Background media uses the same shared renderer and
-immutable revision manifest in Canvas, Preview, and Viewer.
+uses Readymag-style **Guides** and **Grid** tabs. **Width centered** is the
+actual page-box width for the active layout; columns/gutter/margin/row step and
+grid columns/row size are persisted page settings. Its lower Guides, Grid,
+Snap, and Sizes controls respectively show the guide overlay, show the grid,
+snap direct manipulation to that grid, and show selection dimensions. **Scale
+layout** uses the available viewport's first limiting edge—width or height—to
+fit the page box, capped by the saved `Limit scale at` longest rendered edge.
+The same authored scale setting runs in Canvas, owner Preview, and the public
+Viewer; guides/grid/editor measurements remain Studio-only. Background media
+uses the same shared renderer and immutable revision manifest in Canvas,
+Preview, and Viewer.
+
+Preview is a distinct, non-editable surface rather than an inset editor frame:
+the eye mounts the authenticated shared Viewer edge-to-edge, removes Canvas
+selection and authoring chrome, and leaves only a compact bottom action strip
+for Publish, preview settings, Share & Submit, and returning to edit. Its
+Desktop, Tablet, and Mobile controls change the local preview frame; stacking
+all pages vertically is also functional there. These preview controls do not
+yet define published viewer configuration, so the public Viewer remains
+governed by the typed document renderer and the selected page/layout.
 
 It intentionally does **not** yet include project rename/duplicate/archive/
-trash, collection rename/delete, search, captured thumbnail jobs, page CRUD,
-layer z-order controls, multi-selection, snapping, arbitrary draggable guides, visual
+trash, collection rename/delete, search, captured thumbnail jobs, nested page
+hierarchy or link-repair UI, layer z-order controls, multi-selection,
+widget-edge/ruler snapping, arbitrary draggable guides, visual
 cropping, custom-font uploads, animation, embeds, domains, teams, static export,
 or media deletion.
 
@@ -195,6 +240,10 @@ dropped. Canvas commands retain the page and layout where the gesture began, so
 a rapid gesture, inspector action, or surface switch cannot race a stale draft
 version or write geometry into a newly selected layout.
 
+The App validates every command at the HTTP boundary. A partial command must
+include at least one actual editable field beyond its discriminator and routing
+fields, so empty style or picture-content updates cannot enter the write queue.
+
 Each pointer gesture snapshots one widget geometry, renders transient movement
 locally, and submits one expected-version `set-geometry` command only on a
 changed pointer-up. Pointer capture begins on the handle, while stable
@@ -208,36 +257,75 @@ geometry; Mobile writes remain sparse overrides.
 
 The current Canvas is intentionally single-selection only. The floating Widgets
 panel creates Text, Rectangle, and Ellipse widgets at the artboard centre with
-a small deterministic cascade and a z-index above the existing page. Its Image
+a small deterministic cascade and a z-index above the existing page. Each
+saved creation is selected and scrolled into view, so adding Text remains
+visible even when the artboard is taller than the editor viewport. Its Image
 action is labelled **Picture** and opens the workspace image tray; uploading does not create a Picture until
 a ready asset is explicitly selected. Creation is persisted before the new
-widget is selected. Text controls edit content, semantic tag, font
-family/weight, size, line height, tracking, alignment, and colour; shape
+widget is selected. Client-authored page and widget IDs prefer browser
+`crypto.randomUUID()` but fall back to a locally generated RFC 4122 v4 value in
+contexts where that convenience method is unavailable, so an HTTP dev session
+cannot make the creation controls fail. Text starts in Auto height: its stored
+geometry owns placement and width, while Canvas, Preview, and the public Viewer
+derive its visible height from the wrapped text. Its selection then has only
+left/right width handles. Align can switch it to Fixed size, which restores
+height handles, clips overflow at the stored height, and anchors text at the top
+or bottom of the box. Selected Text uses a compact, vertically centered right-edge rail for
+**Edit**, **Align**, and **Rotate**. Each action opens its matching local
+popover rather than the generic widget inspector; Edit retains text-content and
+semantic-tag access behind its text-edit action, Align controls the viewer text
+alignment, and Rotate uses the compact Readymag-style degree field with working
+quarter-turn, horizontal-flip, and vertical-flip actions. Reflections are typed
+layout geometry, so they render consistently in Canvas, Preview, and the
+published Viewer. Its centered degree field is wide enough for three-digit
+angles, applies valid values on each input event, and supports a vertical
+pointer drag with the standard north/south-resize cursor. Shape
 controls edit rectangle/ellipse, fill, and corner radius. Shared
 text and style values do not gain Mobile overrides in this increment—only
-geometry does. Snapping, arbitrary draggable guides, multi-select, groups, locking, z-order
-controls, delete, and duplicate are the next transform-layer increment rather
+geometry does. Candidate/alignment snapping, arbitrary draggable guides,
+multi-select, groups, locking, z-order controls, delete, and duplicate are the
+next transform-layer increment rather
 than hidden behavior in this foundation.
+
+**Selected-widget control continuity is a general editor rule.** Once any
+widget's contextual settings are open, a click, drag, rotation, or resize on
+that same widget or its selection frame continues the current edit and leaves
+the settings open. Selecting a different widget, clicking blank Canvas, or
+clicking unrelated editor chrome is an intentional context change and dismisses
+the old controls. Canvas hit targets and selection frames carry stable widget
+IDs specifically so future widget inspectors use this policy automatically.
 
 The page-height diamond follows the same gesture discipline: hovering or
 dragging reveals the current pixel height, and the readout can be clicked for
 direct numeric entry. It remains available for a short cooldown after pointer
-leave so the input is practical to reach. The handle sits above the lower edge;
-for a short, centered artboard its lower edge follows the pointer one-to-one,
-then taller layouts use the normal scrollable-canvas geometry. Dragging previews
-a transient layout height and sends one layout-specific command on pointer-up;
-Escape or pointer cancellation restores the authoritative height. The artboard
-boundary uses a light edge and dark halo so it remains visible over light, dark,
-or media backgrounds. A short artboard remains centered; once it exceeds the
+leave so the input is practical to reach. The compact borderless blue handle
+sits above the lower edge; for a short, centered artboard its lower edge follows
+the pointer one-to-one, then taller layouts use the normal scrollable-canvas
+geometry. Holding it against the lower editor edge continuously grows the
+layout and scrolls with the handle, so an author can extend a tall page in one
+gesture. Dragging previews a transient layout height and sends one
+layout-specific command on pointer-up; Escape or pointer cancellation restores
+the authoritative height. The artboard boundary uses a neutral light-gray,
+gently rounded outline that remains visible over light, dark, or media
+backgrounds without a heavy halo. A short artboard remains centered; once it exceeds the
 available editor height, it anchors exactly at the top of the scrollable canvas
 so no off-page design area appears above it. The page background remains fixed
 behind the full editor viewport while scrolling. **Width centered** writes
 Desktop base width or the sparse Mobile width override. The color panel is an
 in-editor HSV color picker rather than a browser-native color
 popover: its hue rail has a high-contrast current-hue marker and it previews on
-every pointer movement, then persists one command on release. Picture settings
+every pointer movement, then persists one command on release. Its compact
+six-digit hexadecimal value is an editable inline field: valid values preview
+as soon as they are complete and commit on Enter or focus loss; invalid input
+and Escape restore the persisted value. Picture settings
 use the same preview-before-commit rule for image opacity over the retained
 solid base colour.
+Saved project colors use fixed nullable slots so that their large/compact palette
+positions survive a reload, not an ephemeral picker-only order. The `+` action
+adds the active HSV color, the four-circle trigger opens the palette once it has
+a value, and the selected saved swatch can be removed. `set-project-color-library`
+is a narrow validated command; it is deliberately separate from page background
+commands so every future widget inspector can reuse the same palette.
 The column/row guide projection is stored as durable page design intent but is
 rendered only by Studio, so Preview and published output contain the composition
 without editor chrome.
@@ -256,6 +344,13 @@ or another font provider. New Text widgets must reference this catalogue, and
 their stored fallback family is canonicalized by the command layer. In this
 first styling slice, Text colours and Shape fills are hexadecimal colours rather
 than arbitrary CSS values.
+
+Text sizing is a stored, renderer-owned choice. New Text widgets start in
+**Auto height**, where their height follows their content and the Canvas exposes
+only west/east width handles. **Fixed size** preserves the authored geometry
+height, clips overflowing text, exposes the normal height resize handles, and
+can anchor the text at the top or bottom of that box. The shared Viewer renders
+both modes, so Canvas, Preview, and a published page use the same layout rule.
 
 ## Self-hosted media assets
 

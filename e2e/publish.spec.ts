@@ -29,8 +29,61 @@ test("the workspace screen creates collections and opens new projects in the edi
   await projectDialog.getByRole("button", { name: "Create project" }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+$/);
-  await expect(page.getByRole("button", { name: new RegExp(projectName) })).toBeVisible();
   await expect(page.getByRole("button", { name: "Pages" })).toHaveAttribute("aria-pressed", "true");
+  const leftDock = page.locator(".editor-dock-left");
+  await expect(leftDock).toHaveCSS("width", "224px");
+  await expect(leftDock).toHaveCSS("height", "56px");
+  await expect(leftDock).toHaveCSS("border-top-left-radius", "8px");
+  await expect(page.locator(".editor-home-button")).toHaveCSS("width", "50px");
+  await expect(page.locator(".editor-home-button")).toHaveCSS("height", "50px");
+  await expect(leftDock.locator(".editor-dock-icon-pages")).toHaveCount(1);
+  await expect(leftDock.locator("svg.editor-dock-icon")).toHaveCount(3);
+  await expect(leftDock.locator("svg.editor-dock-icon").first()).toHaveCSS("stroke-width", "1.8px");
+  const rightDock = page.locator(".editor-dock-right");
+  await expect(rightDock).toHaveCSS("width", "224px");
+  await expect(rightDock).toHaveCSS("height", "56px");
+  await expect(rightDock.locator("svg.editor-utility-dock-icon")).toHaveCount(2);
+  await expect(rightDock.getByRole("button", { name: "Properties" })).toHaveCount(0);
+  await expect(rightDock.getByRole("button", { name: "Help" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Preview" })).toHaveCSS("width", "56px");
+  await expect(page.getByRole("button", { name: "Preview" }).locator(".editor-preview-icon circle")).toHaveCount(1);
+  await expect(page.locator('[aria-label="Canvas zoom"]')).toHaveCount(0);
+  await expect(page.locator(".editor-statusbar")).toHaveCount(0);
+  await expectPanelToMatchDock(page, ".editor-dock-left", "Pages", "Pages");
+  const pagesPanel = page.locator('aside[aria-label="Pages"]');
+  await expect(pagesPanel.getByLabel("Page title for page 1")).toHaveValue("Home");
+  await expect(pagesPanel.getByRole("button", { name: "Delete page" })).toBeDisabled();
+  await pagesPanel.getByRole("button", { name: "Add page" }).click();
+  const secondPageTitle = pagesPanel.getByLabel("Page title for page 2");
+  const secondPageUrl = pagesPanel.getByLabel("Custom URL for page 2");
+  await expect(secondPageTitle).toHaveValue("Page 2");
+  await secondPageTitle.fill("Case study");
+  await secondPageUrl.fill("case-study");
+  await secondPageUrl.blur();
+  await expect(page.getByRole("status")).toContainText("Page title and URL saved");
+  await pagesPanel.getByRole("button", { name: "Duplicate page" }).click();
+  await expect(pagesPanel.getByLabel("Page title for page 3")).toHaveValue("Case study copy");
+  await pagesPanel.getByRole("button", { name: "Delete page" }).click();
+  await expect(pagesPanel.getByLabel("Page title for page 3")).toHaveCount(0);
+  const pageCards = pagesPanel.locator(".page-panel-card");
+  await pageCards.nth(1).dragTo(pageCards.nth(0));
+  await expect(pagesPanel.getByLabel("Page title for page 1")).toHaveValue("Case study");
+
+  for (const [control, panel] of [
+    ["Devices", "Devices"],
+    ["Layers", "Layers"],
+    ["Widgets", "Widgets"],
+    ["Guides", "Guides"],
+    ["Project settings", "Project settings"]
+  ] as const) {
+    await page.getByRole("button", { name: control, exact: true }).click();
+    await expectPanelToMatchDock(page, control === "Guides" || control === "Project settings" ? ".editor-dock-right" : ".editor-dock-left", control, panel);
+  }
+
+  await page.getByRole("button", { name: "Pages", exact: true }).click();
+  await expect(pagesPanel).toBeVisible();
+  await page.mouse.click(360, 120);
+  await expect(pagesPanel).toBeHidden();
 
   await page.getByRole("button", { name: "Back to projects" }).click();
   await expect(page.getByRole("heading", { name: "Your projects" })).toBeVisible();
@@ -45,6 +98,7 @@ test("a publish is immutable after a later draft edit", async ({ page, request }
   await signIn(page);
 
   await page.getByRole("button", { name: "Select Editorial title" }).click();
+  await openTextContentEditor(page);
   const editor = page.getByLabel("Text content");
   await editor.fill(marker);
   await editor.blur();
@@ -57,6 +111,7 @@ test("a publish is immutable after a later draft edit", async ({ page, request }
   expect(await liveAfterPublish.text()).toContain(marker);
 
   await page.getByRole("button", { name: "Select Editorial title" }).click();
+  await openTextContentEditor(page);
   await editor.fill(laterDraft);
   await editor.blur();
   await expect(page.getByRole("status")).toContainText("Draft saved");
@@ -67,109 +122,170 @@ test("a publish is immutable after a later draft edit", async ({ page, request }
   expect(liveHtml).not.toContain(laterDraft);
 });
 
+test("Preview presents the published renderer without editor chrome and exposes its compact controls", async ({ page }) => {
+  await signIn(page);
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByLabel("Published-page preview")).toBeVisible();
+  await expect(page.frameLocator('iframe[title="Shared Viewer preview"]').locator(".sm-viewer")).toBeVisible();
+  await expect(page.locator(".canvas-editor-shell")).toHaveCount(0);
+  await expect(page.locator(".editor-dock").first()).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "Preview controls" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish preview" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Preview settings" }).click();
+  const settings = page.locator('aside[aria-label="Preview settings"]');
+  await expect(settings).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Stack all pages vertically" })).toBeVisible();
+  await settings.getByRole("switch", { name: "Project menu" }).click();
+  await expect(settings.getByRole("switch", { name: "Project menu" })).toHaveAttribute("aria-checked", "true");
+  await settings.getByRole("button", { name: "Mobile" }).click();
+  await expect(page.getByLabel("Published-page preview")).toHaveClass(/is-mobile/);
+
+  await page.getByRole("button", { name: "Share and submit" }).click();
+  const share = page.locator('aside[aria-label="Share and submit"]');
+  await expect(share).toBeVisible();
+  await expect(share.getByRole("button", { name: "Copy Link" })).toBeDisabled();
+  await expect(share.getByText("Export", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit project" }).click();
+  await expect(page.locator(".canvas-editor-shell")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pages" })).toBeVisible();
+});
+
 test("the freeform canvas persists direct desktop and mobile geometry edits", async ({ page, request }) => {
   await signIn(page);
 
   const title = page.locator('[data-canvas-widget-id="home-title"]');
-  const xInput = page.getByLabel("x", { exact: true });
-  const widthInput = page.getByLabel("width", { exact: true });
-  const rotationInput = page.getByLabel("rotation", { exact: true });
 
   await expect(title).toBeVisible();
   await title.click();
-  const desktopX = await geometryValue(xInput);
+  await expect(page.getByLabel("Text controls")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resize Editorial title from north" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Resize Editorial title from south" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Align" }).click();
+  const alignmentControls = page.getByLabel("Text alignment controls");
+  await expect(alignmentControls.getByRole("button", { name: "Automatic text height" })).toHaveAttribute("aria-pressed", "true");
+  await title.click();
+  await expect(alignmentControls).toBeVisible();
+  await alignmentControls.getByRole("button", { name: "Fixed text height" }).click();
+  await expect(alignmentControls.getByRole("button", { name: "Fixed text height" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Resize Editorial title from north" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resize Editorial title from south" })).toBeVisible();
+  await expect(alignmentControls.getByRole("button", { name: "Stick text to top" })).toHaveAttribute("aria-pressed", "true");
+  await alignmentControls.getByRole("button", { name: "Stick text to bottom" }).click();
+  await expect(alignmentControls.getByRole("button", { name: "Stick text to bottom" })).toHaveAttribute("aria-pressed", "true");
+  const desktop = await canvasWidgetGeometry(title);
+  await drag(page, page.getByRole("button", { name: "Resize Editorial title from south" }), 0, 30);
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(alignmentControls).toBeVisible();
+  expect((await canvasWidgetGeometry(title)).height).toBeCloseTo(desktop.height + 40, 1);
   const draftVersionBeforeCancel = await page.locator(".draft-state").textContent();
   await dragAndCancel(page, title, 60, 0);
   await expect(page.locator(".draft-state")).toHaveText(draftVersionBeforeCancel!);
-  expect(await geometryValue(xInput)).toBeCloseTo(desktopX, 1);
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(desktop.x, 1);
 
   await drag(page, title, 60, 0);
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(xInput)).toBeCloseTo(desktopX + 80, 1);
+  await expect(alignmentControls).toBeVisible();
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(desktop.x + 80, 1);
 
   await title.click();
   await page.keyboard.press("Shift+ArrowRight");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(xInput)).toBeCloseTo(desktopX + 90, 1);
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(desktop.x + 90, 1);
 
-  if (await geometryValue(rotationInput) !== 0) {
-    await rotationInput.fill("0");
-    await rotationInput.blur();
-    await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  }
-  const desktopWidth = await geometryValue(widthInput);
+  const desktopWidth = (await canvasWidgetGeometry(title)).width;
   await drag(page, page.getByRole("button", { name: "Resize Editorial title from east" }), 30, 0);
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(widthInput)).toBeCloseTo(desktopWidth + 40, 1);
+  await expect(alignmentControls).toBeVisible();
+  expect((await canvasWidgetGeometry(title)).width).toBeCloseTo(desktopWidth + 40, 1);
 
-  const desktopRotation = await geometryValue(rotationInput);
-  const selection = page.locator('[data-selected-widget-id="home-title"]');
-  const selectionBox = await selection.boundingBox();
-  expect(selectionBox).not.toBeNull();
-  const rotateHandle = page.getByRole("button", { name: "Rotate Editorial title" });
-  const rotateBox = await rotateHandle.boundingBox();
-  expect(rotateBox).not.toBeNull();
-  await page.mouse.move(rotateBox!.x + rotateBox!.width / 2, rotateBox!.y + rotateBox!.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(selectionBox!.x + selectionBox!.width + 75, selectionBox!.y + selectionBox!.height / 2, { steps: 8 });
-  await page.mouse.up();
+  const desktopRotation = (await canvasWidgetGeometry(title)).rotation;
+  await page.getByRole("button", { name: "Rotate" }).click();
+  const rotationInput = page.getByLabel("Rotation degrees");
+  await rotationInput.fill("330");
+  await expect.poll(async () => (await canvasWidgetGeometry(title)).rotation).toBe(330);
+  await rotationInput.blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(rotationInput)).not.toBeCloseTo(desktopRotation, 1);
+  expect((await canvasWidgetGeometry(title)).rotation).not.toBeCloseTo(desktopRotation, 1);
+  const rotationBounds = await rotationInput.boundingBox();
+  if (!rotationBounds) throw new Error("Rotation input must be visible");
+  await page.mouse.move(rotationBounds.x + rotationBounds.width / 2, rotationBounds.y + rotationBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rotationBounds.x + rotationBounds.width / 2, rotationBounds.y + rotationBounds.height / 2 - 12);
+  await page.mouse.up();
+  await expect.poll(async () => (await canvasWidgetGeometry(title)).rotation).toBe(342);
+  const directRotation = (await canvasWidgetGeometry(title)).rotation;
+  await page.getByRole("button", { name: "Rotate clockwise 90 degrees" }).click();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  expect((await canvasWidgetGeometry(title)).rotation).not.toBeCloseTo(directRotation, 1);
+  await page.getByRole("button", { name: "Flip horizontal" }).click();
+  await expect.poll(async () => (await canvasWidgetGeometry(title)).flipX).toBe(true);
+  await page.getByRole("button", { name: "Flip vertical" }).click();
+  await expect.poll(async () => (await canvasWidgetGeometry(title)).flipY).toBe(true);
+  await page.getByLabel("Freeform canvas").click({ position: { x: 4, y: 4 } });
+  await expect(page.locator('[data-selected-widget-id="home-title"]')).toHaveCount(0);
+  await expect(page.getByLabel("Text controls")).toHaveCount(0);
 
   await selectLayout(page, "Mobile");
   await title.click();
-  const mobileX = await geometryValue(xInput);
+  const mobileX = (await canvasWidgetGeometry(title)).x;
   await title.click();
   await page.keyboard.press("Shift+ArrowRight");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(xInput)).toBeCloseTo(mobileX + 10, 1);
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(mobileX + 10, 1);
 
   await selectLayout(page, "Desktop");
   await title.click();
-  expect(await geometryValue(xInput)).toBeCloseTo(desktopX + 90, 1);
-  const publishedX = await geometryValue(xInput);
-  const publishedWidth = await geometryValue(widthInput);
-  const publishedRotation = await geometryValue(rotationInput);
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(desktop.x + 90, 1);
+  const publishedGeometry = await canvasWidgetGeometry(title);
 
   await page.getByRole("button", { name: "Preview" }).click();
   const previewTitle = page.frameLocator('iframe[title="Shared Viewer preview"]').locator('[data-widget-id="home-title"]');
   await expect(previewTitle).toBeVisible();
-  await expect(previewTitle).toHaveCSS("left", `${publishedX}px`);
-  await expect(previewTitle).toHaveCSS("width", `${publishedWidth}px`);
+  await expect(previewTitle).toHaveCSS("left", `${publishedGeometry.x}px`);
+  await expect(previewTitle).toHaveCSS("width", `${publishedGeometry.width}px`);
+  await expect(previewTitle).toHaveCSS("height", `${publishedGeometry.height}px`);
+  await expect(previewTitle).toHaveCSS("overflow", "hidden");
+  await expect(previewTitle).toHaveCSS("justify-content", "flex-end");
   expect(await previewTitle.evaluate((element) => (element as HTMLElement).style.transform)).toBe(
-    `rotate(${publishedRotation}deg)`
+    canvasWidgetTransform(publishedGeometry)
   );
 
   await publishFromSettings(page);
   await expect(page.getByRole("status")).toContainText("Published immutable revision");
   const publishedHtml = await (await request.get(`${viewerBaseUrl}/p/field-notes`)).text();
-  expect(publishedHtml).toContain(`left:${publishedX}px`);
-  expect(publishedHtml).toContain(`width:${publishedWidth}px`);
-  expect(publishedHtml).toContain(`rotate(${publishedRotation}deg)`);
+  expect(publishedHtml).toContain(`left:${publishedGeometry.x}px`);
+  expect(publishedHtml).toContain(`width:${publishedGeometry.width}px`);
+  expect(publishedHtml).toContain(`height:${publishedGeometry.height}px`);
+  expect(publishedHtml).toContain("overflow:hidden");
+  expect(publishedHtml).toContain("justify-content:flex-end");
+  expect(publishedHtml).toContain(`rotate(${publishedGeometry.rotation}deg)`);
+  expect(publishedHtml).toContain("scaleX(-1)");
+  expect(publishedHtml).toContain("scaleY(-1)");
 });
 
 test("the canvas reloads the authoritative draft after a stale geometry command", async ({ page }) => {
   await signIn(page);
   const title = page.locator('[data-canvas-widget-id="home-title"]');
-  const xInput = page.getByLabel("x", { exact: true });
   await title.click();
 
   const projectUrl = page.url();
   const secondPage = await page.context().newPage();
   await secondPage.goto(projectUrl);
-  await expect(secondPage.getByRole("button", { name: /Field Notes/ })).toBeVisible();
+  await expect(secondPage.getByRole("button", { name: "Pages" })).toBeVisible();
   const secondTitle = secondPage.locator('[data-canvas-widget-id="home-title"]');
-  const secondX = secondPage.getByLabel("x", { exact: true });
   await secondTitle.click();
-  const beforeAuthoritativeChange = await geometryValue(secondX);
+  const beforeAuthoritativeChange = (await canvasWidgetGeometry(secondTitle)).x;
   await secondPage.keyboard.press("Shift+ArrowRight");
   await expect(secondPage.getByRole("status")).toContainText("Draft saved as version");
-  expect(await geometryValue(secondX)).toBeCloseTo(beforeAuthoritativeChange + 10, 1);
+  expect((await canvasWidgetGeometry(secondTitle)).x).toBeCloseTo(beforeAuthoritativeChange + 10, 1);
 
   await title.click();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("status")).toContainText("Draft changed elsewhere. Latest draft reloaded.");
-  expect(await geometryValue(xInput)).toBeCloseTo(await geometryValue(secondX), 1);
+  expect((await canvasWidgetGeometry(title)).x).toBeCloseTo((await canvasWidgetGeometry(secondTitle)).x, 1);
   await secondPage.close();
 });
 
@@ -179,17 +295,32 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
 
   await addWidget(page, "Text");
   await expect(page.getByRole("status")).toContainText("added to the desktop layout");
+  await expect(page.locator('[data-selected-widget-id^="text-"]')).toBeVisible();
+  await expect(page.locator(".canvas-editor-stage .sm-text").filter({ hasText: "New headline" })).toBeVisible();
+  const textControls = page.getByLabel("Text controls");
+  await expect(textControls.getByRole("button", { name: "Edit" })).toBeVisible();
+  await expect(textControls.getByRole("button", { name: "Align" })).toBeVisible();
+  await expect(textControls.getByRole("button", { name: "Rotate" })).toBeVisible();
+  await openTextContentEditor(page);
   const textEditor = page.getByLabel("Text content");
   await textEditor.fill(marker);
   await textEditor.blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await page.getByLabel("Font family").selectOption("space-grotesk");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  await page.getByLabel("Text align").selectOption("center");
+  await page.getByRole("button", { name: "Align" }).click();
+  await page.getByRole("button", { name: "Align center" }).click();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
 
   await addWidget(page, "Ellipse");
   await expect(page.getByRole("heading", { name: /^Ellipse \d+$/ })).toBeVisible();
+  const ellipse = page.locator('[data-canvas-widget-id^="ellipse-"]');
+  await ellipse.click();
+  await expect(page.getByLabel("Widget properties")).toBeVisible();
+  await drag(page, ellipse, 30, 0);
+  await expect(page.getByLabel("Widget properties")).toBeVisible();
+  await drag(page, page.getByRole("button", { name: /^Resize Ellipse \d+ from east$/ }), 30, 0);
+  await expect(page.getByLabel("Widget properties")).toBeVisible();
   await page.getByLabel("Shape type").selectOption("rectangle");
   await page.getByLabel("Corner radius").fill("32");
   await page.getByLabel("Corner radius").blur();
@@ -300,6 +431,7 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(colorBeforeHue);
   await page.mouse.up();
   await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeHue!);
+  await expect(colorSurface).toBeEnabled();
 
   const colorBeforePick = await page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor);
   const surfaceBounds = await colorSurface.boundingBox();
@@ -322,7 +454,17 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(colorBeforePick);
   await page.mouse.up();
   await expect(page.locator(".draft-state")).not.toHaveText(draftBeforePick!);
-  await expect(backgroundPanel.getByLabel("Page color value")).not.toHaveText("FFFFFF");
+  await expect(colorSurface).toBeEnabled();
+  const hexColor = backgroundPanel.getByLabel("Page color value");
+  await expect(hexColor).not.toHaveValue("FFFFFF");
+  const canvasColorBeforeHex = await page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor);
+  const draftBeforeHex = await page.locator(".draft-state").textContent();
+  await hexColor.fill("227A8C");
+  await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(34, 122, 140)");
+  await hexColor.press("Enter");
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeHex!);
+  await expect(hexColor).toHaveValue("227A8C");
+  expect(canvasColorBeforeHex).not.toBe("rgb(34, 122, 140)");
   await expect(backgroundPanel.locator('input[type="color"]')).toHaveCount(0);
   const hueMarker = await backgroundPanel.getByRole("button", { name: "Choose page hue" }).evaluate((element) => {
     const picker = getComputedStyle(element.parentElement!);
@@ -342,9 +484,29 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   expect(hueMarkerVisual.width).toBe("2px");
   expect(hueMarkerVisual.backgroundColor).toBe("rgb(255, 255, 255)");
 
+  await backgroundPanel.getByRole("button", { name: "Save color to project library" }).click();
+  const colorLibraryToggle = backgroundPanel.getByRole("button", { name: "Open project color library" });
+  await expect(colorLibraryToggle).toBeVisible();
+  const colorLibrary = backgroundPanel.getByRole("region", { name: "Project color library" });
+  await expect(colorLibrary).toBeVisible();
+  const savedTeal = colorLibrary.getByRole("button", { name: "Apply saved color #227A8C" });
+  await expect(savedTeal).toBeVisible();
+  const largePaletteSlot = colorLibrary.locator(".background-color-library-large-slots .background-color-library-slot").first();
+  await savedTeal.dragTo(largePaletteSlot);
+  await expect(largePaletteSlot).toHaveCSS("background-color", "rgb(34, 122, 140)");
+  await hexColor.fill("E3A23B");
+  await hexColor.press("Enter");
+  await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(227, 162, 59)");
+  await colorLibrary.getByRole("button", { name: "Apply saved color #227A8C" }).click();
+  await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(34, 122, 140)");
+
   const stage = page.locator(".canvas-editor-stage");
   const beforeHeight = (await stage.boundingBox())!.height;
   const heightHandle = page.getByRole("button", { name: "Resize page layout height" });
+  await expect(stage).toHaveCSS("border-top-color", "rgb(215, 215, 212)");
+  await expect(stage).toHaveCSS("border-top-left-radius", "4px");
+  await expect(heightHandle).toHaveCSS("background-color", "rgb(45, 130, 239)");
+  await expect(heightHandle).toHaveCSS("border-top-width", "0px");
   await heightHandle.hover();
   const heightReadout = page.getByRole("button", { name: "Edit page layout height" });
   await expect(heightReadout).toBeVisible();
@@ -366,13 +528,13 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   await expect(heightReadout).toBeHidden();
 
   const versionBeforeHeightCancel = await page.locator(".draft-state").textContent();
-  await dragAndCancel(page, heightHandle, 0, 45);
+  await dragAndCancel(page, heightHandle, 0, 15);
   await expect(page.locator(".draft-state")).toHaveText(versionBeforeHeightCancel!);
   const heightBeforeDrag = (await stage.boundingBox())!.height;
   expect(heightBeforeDrag).toBeGreaterThan(beforeHeight + 50);
   const heightHandleBounds = await heightHandle.boundingBox();
   expect(heightHandleBounds).not.toBeNull();
-  const targetHandleCenterY = heightHandleBounds!.y + heightHandleBounds!.height / 2 + 45;
+  const targetHandleCenterY = heightHandleBounds!.y + heightHandleBounds!.height / 2 + 15;
   await page.mouse.move(heightHandleBounds!.x + heightHandleBounds!.width / 2, heightHandleBounds!.y + heightHandleBounds!.height / 2);
   await page.mouse.down();
   await page.mouse.move(heightHandleBounds!.x + heightHandleBounds!.width / 2, targetHandleCenterY, { steps: 5 });
@@ -382,7 +544,7 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   }).toBeCloseTo(targetHandleCenterY, 1);
   await page.mouse.up();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  expect((await stage.boundingBox())!.height).toBeGreaterThan(heightBeforeDrag + 40);
+  expect((await stage.boundingBox())!.height).toBeGreaterThan(heightBeforeDrag + 20);
 
   await heightHandle.hover();
   await heightReadout.click();
@@ -423,8 +585,34 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   expect(tallCanvasBottomMetrics.backgroundBottom).toBeGreaterThanOrEqual(tallCanvasBottomMetrics.shellBottom);
   expect(tallCanvasBottomMetrics.backgroundColor).not.toBe(colorBeforePick);
 
+  const tallHeightBeforeEdgeDrag = (await stage.boundingBox())!.height;
+  const edgeDragMetrics = await page.locator(".canvas-editor-shell").evaluate((shell) => {
+    shell.scrollTop = shell.scrollHeight;
+    const bounds = shell.getBoundingClientRect();
+    return { bottom: bounds.bottom };
+  });
+  const edgeDragHandle = await heightHandle.boundingBox();
+  expect(edgeDragHandle).not.toBeNull();
+  await page.mouse.move(edgeDragHandle!.x + edgeDragHandle!.width / 2, edgeDragHandle!.y + edgeDragHandle!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edgeDragHandle!.x + edgeDragHandle!.width / 2, edgeDragMetrics.bottom - 1, { steps: 8 });
+  await expect(heightHandle).toHaveClass(/is-dragging/);
+  await expect(heightHandle).toHaveCSS("outline-style", "none");
+  await page.waitForTimeout(300);
+  const edgeDragResult = await stage.evaluate((element) => {
+    const shell = element.closest(".canvas-editor-shell") as HTMLElement;
+    return { height: element.getBoundingClientRect().height, scrollTop: shell.scrollTop };
+  });
+  expect(edgeDragResult.height).toBeGreaterThan(tallHeightBeforeEdgeDrag);
+  expect(edgeDragResult.scrollTop).toBeGreaterThan(0);
+  await page.mouse.up();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
   await page.getByRole("button", { name: "Guides" }).click();
   const guides = page.locator('aside[aria-label="Guides"]');
+  await expect(guides.getByRole("tab", { name: "Guides" })).toHaveAttribute("aria-selected", "true");
+  await expect(guides.getByRole("tab", { name: "Grid" })).toHaveAttribute("aria-selected", "false");
+  await expect(guides.getByLabel("Limit scale at")).toBeDisabled();
   await guides.getByLabel("Width centered").fill("1200");
   await guides.getByLabel("Width centered").blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
@@ -440,7 +628,53 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   }
   await expect(page.locator(".canvas-vertical-guides span")).toHaveCount(6);
   await expect(page.locator(".canvas-horizontal-guides")).toBeVisible();
-  expect((await stage.boundingBox())!.width).toBeCloseTo(900, 1);
+  expect((await stage.boundingBox())!.width).toBeCloseTo(1200, 1);
+
+  await guides.getByRole("tab", { name: "Grid" }).click();
+  await expect(guides.getByRole("tab", { name: "Grid" })).toHaveAttribute("aria-selected", "true");
+  await guides.getByLabel("Grid columns").fill("10");
+  await guides.getByLabel("Grid columns").blur();
+  await guides.getByLabel("Grid row size").fill("48");
+  await guides.getByLabel("Grid row size").blur();
+  await guides.getByRole("button", { name: "Grid" }).click();
+  await expect(page.locator(".canvas-grid-overlay")).toBeVisible();
+  await guides.getByRole("button", { name: "Snap" }).click();
+  await expect(guides.getByRole("button", { name: "Snap" })).toHaveAttribute("aria-pressed", "true");
+  await guides.getByRole("button", { name: "Sizes" }).click();
+  await expect(guides.getByRole("button", { name: "Sizes" })).toHaveAttribute("aria-pressed", "true");
+
+  await guides.getByLabel("Scale layout").setChecked(true, { force: true });
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  const scaledCanvasMetrics = await stage.evaluate((element) => {
+    const shell = element.closest(".canvas-editor-shell") as HTMLElement;
+    const stageBounds = element.getBoundingClientRect();
+    return { shellHeight: shell.clientHeight, stageHeight: stageBounds.height };
+  });
+  expect(scaledCanvasMetrics.stageHeight).toBeCloseTo(scaledCanvasMetrics.shellHeight, 1);
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const previewViewer = page.frameLocator('iframe[title="Shared Viewer preview"]').locator(".sm-viewer");
+  const previewScaleMetrics = await previewViewer.evaluate((element) => {
+    const viewer = element as HTMLElement;
+    const frame = viewer.querySelector<HTMLElement>(".sm-canvas-frame");
+    if (!frame) throw new Error("Scaled Viewer frame is missing.");
+    const canvasWidth = Number(viewer.dataset.canvasWidth);
+    const canvasHeight = Number(viewer.dataset.canvasHeight);
+    return {
+      canvasHeight,
+      canvasWidth,
+      className: viewer.className,
+      frameHeight: frame.getBoundingClientRect().height,
+      frameWidth: frame.getBoundingClientRect().width,
+      viewerHeight: viewer.clientHeight,
+      viewerWidth: viewer.clientWidth
+    };
+  });
+  expect(previewScaleMetrics.className).toContain("is-layout-scaled");
+  expect(previewScaleMetrics.frameWidth / previewScaleMetrics.canvasWidth).toBeCloseTo(previewScaleMetrics.frameHeight / previewScaleMetrics.canvasHeight, 3);
+  expect(previewScaleMetrics.frameWidth).toBeLessThanOrEqual(previewScaleMetrics.viewerWidth + 1);
+  expect(previewScaleMetrics.frameHeight).toBeLessThanOrEqual(previewScaleMetrics.viewerHeight + 1);
+  await page.getByRole("button", { name: "Edit project" }).click();
 
   await page.getByRole("button", { name: "Layers" }).click();
   await page.locator('aside[aria-label="Layers"]').getByRole("button", { name: "Background" }).click();
@@ -538,10 +772,42 @@ const signIn = async (page: import("@playwright/test").Page): Promise<void> => {
   await signInWorkspace(page);
   await page.getByRole("button", { name: "Open Field Notes" }).click();
   await expect(page).toHaveURL(/\/projects\/[^/]+$/);
-  await expect(page.getByRole("button", { name: /Field Notes/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pages" })).toBeVisible();
   await openProjectSettings(page);
   await expect(page.getByRole("link", { name: "Open Viewer" })).toHaveAttribute("href", `${viewerBaseUrl}/p/field-notes`);
   await page.getByRole("button", { name: "Project settings" }).click();
+};
+
+const expectPanelToMatchDock = async (
+  page: import("@playwright/test").Page,
+  dockSelector: ".editor-dock-left" | ".editor-dock-right",
+  controlLabel: string,
+  panelLabel: string
+): Promise<void> => {
+  const panel = page.locator(`aside[aria-label="${panelLabel}"]`);
+  await expect(panel).toBeVisible();
+  const alignment = await panel.evaluate((element, { dockSelector, controlLabel }) => {
+    const dock = document.querySelector<HTMLElement>(dockSelector);
+    const control = dock?.querySelector<HTMLButtonElement>(`button[aria-label="${controlLabel}"]`);
+    if (!dock || !control) throw new Error(`Missing ${controlLabel} dock control.`);
+
+    const panelBounds = element.getBoundingClientRect();
+    const dockBounds = dock.getBoundingClientRect();
+    const controlBounds = control.getBoundingClientRect();
+    const notch = getComputedStyle(element, "::after");
+    const notchCenter = panelBounds.left + Number.parseFloat(notch.left) + Number.parseFloat(notch.width) / 2;
+    const controlCenter = controlBounds.left + controlBounds.width / 2;
+
+    return {
+      leftDelta: Math.abs(panelBounds.left - dockBounds.left),
+      notchDelta: Math.abs(notchCenter - controlCenter),
+      widthDelta: Math.abs(panelBounds.width - dockBounds.width)
+    };
+  }, { dockSelector, controlLabel });
+
+  expect(alignment.leftDelta).toBeLessThanOrEqual(1);
+  expect(alignment.widthDelta).toBeLessThanOrEqual(1);
+  expect(alignment.notchDelta).toBeLessThanOrEqual(1);
 };
 
 const signInWorkspace = async (page: import("@playwright/test").Page): Promise<void> => {
@@ -562,6 +828,8 @@ const openProjectSettings = async (page: import("@playwright/test").Page): Promi
 };
 
 const publishFromSettings = async (page: import("@playwright/test").Page): Promise<void> => {
+  const edit = page.getByRole("button", { name: "Edit project" });
+  if (await edit.isVisible()) await edit.click();
   await openProjectSettings(page);
   await page.getByRole("button", { name: "Publish revision" }).click();
 };
@@ -570,6 +838,44 @@ const addWidget = async (page: import("@playwright/test").Page, name: "Text" | "
   await page.getByRole("button", { name: "Widgets" }).click();
   await page.locator('aside[aria-label="Widgets"]').getByRole("button", { name, exact: true }).click();
 };
+
+const openTextContentEditor = async (page: import("@playwright/test").Page): Promise<void> => {
+  const controls = page.getByLabel("Text controls");
+  await expect(controls).toBeVisible();
+  await controls.getByRole("button", { name: "Edit" }).click();
+  const edit = page.getByLabel("Text edit controls");
+  await edit.getByRole("button", { name: "Edit text content" }).click();
+  await expect(edit.getByLabel("Text content")).toBeVisible();
+};
+
+interface CanvasWidgetGeometry {
+  x: number;
+  width: number;
+  height: number;
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+}
+
+const canvasWidgetGeometry = async (widget: import("@playwright/test").Locator): Promise<CanvasWidgetGeometry> =>
+  widget.evaluate((element) => {
+    const style = (element as HTMLElement).style;
+    const rotation = Number(style.transform.match(/rotate\((-?[\d.]+)deg\)/)?.[1] ?? 0);
+    return {
+      x: Number.parseFloat(style.left),
+      width: Number.parseFloat(style.width),
+      height: Number.parseFloat(style.height),
+      rotation,
+      flipX: element.getAttribute("data-canvas-flip-x") === "true",
+      flipY: element.getAttribute("data-canvas-flip-y") === "true"
+    };
+  });
+
+const canvasWidgetTransform = (geometry: CanvasWidgetGeometry): string => [
+  `rotate(${geometry.rotation}deg)`,
+  geometry.flipX ? "scaleX(-1)" : "",
+  geometry.flipY ? "scaleY(-1)" : ""
+].filter(Boolean).join(" ");
 
 const selectLayout = async (page: import("@playwright/test").Page, name: "Desktop" | "Mobile"): Promise<void> => {
   await page.getByRole("button", { name: "Devices" }).click();

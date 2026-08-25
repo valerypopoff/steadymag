@@ -16,6 +16,7 @@ export interface ViewerPageProps {
   assetUrlFor?: AssetUrlFor;
   videoUrlFor?: VideoUrlFor;
   includeBackground?: boolean;
+  scaleToViewport?: boolean;
   className?: string;
 }
 
@@ -31,7 +32,11 @@ export const viewerCss = `
   .sm-background-slide { opacity: 0; animation: sm-background-slide var(--sm-slideshow-duration) linear infinite; animation-delay: var(--sm-slide-delay); }
   @keyframes sm-background-slide { 0%, 100% { opacity: 0; } 4%, 28% { opacity: 1; } 32% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .sm-background-slide { animation: none; opacity: 0; } .sm-background-slide:first-child { opacity: 1; } }
-  .sm-canvas { isolation: isolate; margin: 0 auto; position: relative; z-index: 1; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: hidden; }
+  .sm-canvas-frame { position: relative; z-index: 1; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); margin: 0 auto; }
+  .sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: hidden; }
+  .sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+  .sm-viewer.is-layout-scaled .sm-canvas-frame { width: var(--sm-scaled-canvas-width, var(--sm-canvas-width)); min-height: 0; height: var(--sm-scaled-canvas-height, var(--sm-canvas-height)); margin: 0; }
+  .sm-viewer.is-layout-scaled .sm-canvas { position: absolute; top: 0; left: 0; transform: scale(var(--sm-layout-scale, 1)); transform-origin: top left; }
   .sm-widget { position: absolute; transform-origin: center; }
   .sm-text { margin: 0; white-space: pre-wrap; }
   .sm-picture { display: block; width: 100%; height: 100%; margin: 0; }
@@ -57,7 +62,7 @@ const slideshowAnimationCss = (page: ResolvedPage): string => {
 };
 
 export const viewerDocumentCss = (page: ResolvedPage): string => `
-  html, body { min-height: 100%; margin: 0; }
+  html, body { width: 100%; min-height: 100%; margin: 0; }
   ${viewerPageCss(page)}
 `;
 
@@ -67,6 +72,7 @@ export const ViewerPage = ({
   assetUrlFor = publicAssetUrl,
   videoUrlFor = publicVideoUrl,
   includeBackground = true,
+  scaleToViewport = true,
   className
 }: ViewerPageProps): ReactElement => {
   const style = {
@@ -75,17 +81,27 @@ export const ViewerPage = ({
     "--sm-canvas-background": "transparent"
   } as CSSProperties;
 
+  const scalesLayout = scaleToViewport && page.guides.scaleLayout;
+
   return (
-    <main className={["sm-viewer", className].filter(Boolean).join(" ")} data-layout={page.layout}>
+    <main
+      className={["sm-viewer", scalesLayout ? "is-layout-scaled" : "", className].filter(Boolean).join(" ")}
+      data-canvas-height={page.canvas.minHeight}
+      data-canvas-width={page.canvas.width}
+      data-layout={page.layout}
+      data-scale-limit={page.guides.scaleLimit}
+    >
       {includeBackground && <PageBackground
         assetUrlFor={assetUrlFor}
         assets={assets}
         background={page.background}
         videoUrlFor={videoUrlFor}
       />}
-      <section aria-label={page.title} className="sm-canvas" style={style}>
-        {page.widgets.map((widget) => <Widget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} widget={widget} />)}
-      </section>
+      <div className="sm-canvas-frame">
+        <section aria-label={page.title} className="sm-canvas" style={style}>
+          {page.widgets.map((widget) => <Widget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} widget={widget} />)}
+        </section>
+      </div>
     </main>
   );
 };
@@ -163,12 +179,13 @@ const Widget = ({
     height: `${widget.geometry.height}px`,
     zIndex: widget.geometry.zIndex,
     opacity: widget.geometry.opacity,
-    transform: `rotate(${widget.geometry.rotation}deg)`
+    transform: widgetTransform(widget.geometry)
   } as CSSProperties;
 
   if (widget.type === "text") {
     const Tag = widget.content.tag;
     const font = getFont(widget.style.fontId);
+    const usesFixedHeight = widget.style.sizing === "fixed";
     return (
       <Tag
         className="sm-widget sm-text"
@@ -176,6 +193,13 @@ const Widget = ({
         lang={widget.content.language}
         style={{
           ...style,
+          height: usesFixedHeight ? style.height : "auto",
+          ...(usesFixedHeight ? {
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: widget.style.verticalAlign === "bottom" ? "flex-end" : "flex-start",
+            overflow: "hidden"
+          } : {}),
           color: widget.style.color,
           fontFamily: font ? `"${font.cssFamily}", ${font.fallback}` : widget.style.fontFamily,
           fontSize: `${widget.style.fontSize}px`,
@@ -224,6 +248,12 @@ const Widget = ({
     </figure>
   );
 };
+
+const widgetTransform = (geometry: ResolvedWidget["geometry"]): string => [
+  `rotate(${geometry.rotation}deg)`,
+  geometry.flipX ? "scaleX(-1)" : "",
+  geometry.flipY ? "scaleY(-1)" : ""
+].filter(Boolean).join(" ");
 
 const PictureImage = ({
   asset,

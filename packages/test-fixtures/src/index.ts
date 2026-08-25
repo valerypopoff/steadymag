@@ -1,11 +1,11 @@
 import type { ProjectDocument } from "@steadymag/document-model";
 
 export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"): ProjectDocument => ({
-  schemaVersion: 3,
+  schemaVersion: 5,
   id: "project-field-notes",
   name: "Field Notes",
   slug: "field-notes",
-  settings: { language: "en" },
+  settings: { language: "en", colorLibrary: Array.from({ length: 22 }, () => null) },
   pages: [
     {
       id: "page-index",
@@ -17,7 +17,7 @@ export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"):
       },
       canvas: { width: 1440, minHeight: 940, background: "#f0eee7" },
       background: { type: "color", color: "#f0eee7" },
-      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
+      guides: { scaleLayout: false, scaleLimit: 3_600, showVertical: false, showHorizontal: false, showGrid: false, snap: false, showSizes: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32, gridColumns: 8, gridRowSize: 64 },
       mobileCanvasOverride: { width: 390, minHeight: 760 },
       widgets: [
         {
@@ -90,7 +90,7 @@ export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"):
       },
       canvas: { width: 1440, minHeight: 760, background: "#222334" },
       background: { type: "color", color: "#222334" },
-      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
+      guides: { scaleLayout: false, scaleLimit: 3_600, showVertical: false, showHorizontal: false, showGrid: false, snap: false, showSizes: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32, gridColumns: 8, gridRowSize: 64 },
       mobileCanvasOverride: { width: 390, minHeight: 620 },
       widgets: [
         {

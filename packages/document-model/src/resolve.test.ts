@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ProjectDocument } from "./types.js";
-import { applyCommands, DocumentValidationError, migrateProjectDocument, resolvePage, validateProjectDocument } from "./index.js";
+import { projectColorLibrarySlotCount, type ProjectDocument } from "./types.js";
+import { applyCommands, DocumentValidationError, layoutScaleFor, migrateProjectDocument, resolvePage, validateProjectDocument } from "./index.js";
 
 describe("project document resolution", () => {
   it("uses sparse mobile geometry without changing shared text", () => {
@@ -57,20 +57,24 @@ describe("project document resolution", () => {
     expect(widget?.type === "text" ? widget.content.text : undefined).toBe("Field notes");
   });
 
-  it("applies rotation as a sparse mobile geometry override", () => {
+  it("applies rotation and reflections as sparse mobile geometry overrides", () => {
     const document = createDocument();
     const result = applyCommands(document, [{
       kind: "set-geometry",
       pageId: "page-index",
       widgetId: "home-title",
       layout: "mobile",
-      patch: { rotation: -342 }
+      patch: { rotation: -342, flipX: true, flipY: true }
     }]);
 
     const desktop = resolvePage(result, "index", "desktop").widgets.find((widget) => widget.id === "home-title");
     const mobile = resolvePage(result, "index", "mobile").widgets.find((widget) => widget.id === "home-title");
     expect(desktop?.geometry.rotation).toBe(0);
+    expect(desktop?.geometry.flipX).toBe(false);
+    expect(desktop?.geometry.flipY).toBe(false);
     expect(mobile?.geometry.rotation).toBe(18);
+    expect(mobile?.geometry.flipX).toBe(true);
+    expect(mobile?.geometry.flipY).toBe(true);
   });
 
   it("creates authorable widgets and applies their typed visual styles", () => {
@@ -99,6 +103,8 @@ describe("project document resolution", () => {
           letterSpacing: -1,
           color: "#4f35ae",
           textAlign: "center",
+          sizing: "fixed",
+          verticalAlign: "bottom",
           tag: "h2"
         }
       },
@@ -120,7 +126,9 @@ describe("project document resolution", () => {
         fontFamily: "Space Grotesk, Arial, sans-serif",
         fontWeight: 700,
         fontSize: 44,
-        textAlign: "center"
+        textAlign: "center",
+        sizing: "fixed",
+        verticalAlign: "bottom"
       }
     });
     expect(shape).toMatchObject({
@@ -240,11 +248,67 @@ describe("project document resolution", () => {
 
     const migrated = migrateProjectDocument(legacy);
     validateProjectDocument(migrated);
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.settings.colorLibrary).toEqual(Array.from({ length: projectColorLibrarySlotCount }, () => null));
     expect(migrated.pages[0]).toMatchObject({
       background: { type: "color", color: "#d75f63" },
-      guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 }
+      guides: { scaleLayout: false, scaleLimit: 3_600, showVertical: false, showHorizontal: false, showGrid: false, snap: false, showSizes: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32, gridColumns: 8, gridRowSize: 64 }
     });
+  });
+
+  it("migrates schema-v3 documents to empty physical color-library slots", () => {
+    const legacy = structuredClone(createDocument()) as unknown as {
+      schemaVersion: number;
+      settings: Record<string, unknown>;
+    };
+    legacy.schemaVersion = 3;
+    delete legacy.settings.colorLibrary;
+
+    const migrated = migrateProjectDocument(legacy);
+    validateProjectDocument(migrated);
+    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.settings.colorLibrary).toEqual(Array.from({ length: projectColorLibrarySlotCount }, () => null));
+  });
+
+  it("migrates schema-v4 guide documents without discarding their saved palette", () => {
+    const legacy = structuredClone(createDocument()) as unknown as {
+      schemaVersion: number;
+      settings: { colorLibrary: (string | null)[] };
+      pages: Array<{ guides: Record<string, unknown> }>;
+    };
+    legacy.schemaVersion = 4;
+    legacy.settings.colorLibrary[0] = "#227a8c";
+    delete legacy.pages[0]!.guides.scaleLayout;
+    delete legacy.pages[0]!.guides.scaleLimit;
+    delete legacy.pages[0]!.guides.showGrid;
+    delete legacy.pages[0]!.guides.snap;
+    delete legacy.pages[0]!.guides.showSizes;
+    delete legacy.pages[0]!.guides.gridColumns;
+    delete legacy.pages[0]!.guides.gridRowSize;
+
+    const migrated = migrateProjectDocument(legacy);
+    validateProjectDocument(migrated);
+    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.settings.colorLibrary[0]).toBe("#227a8c");
+    expect(migrated.pages[0]!.guides).toMatchObject({
+      scaleLayout: false,
+      scaleLimit: 3_600,
+      showGrid: false,
+      snap: false,
+      showSizes: false,
+      gridColumns: 8,
+      gridRowSize: 64
+    });
+  });
+
+  it("fits scale-layout pages to the first available viewport edge and its limit", () => {
+    const canvas = { width: 1_200, minHeight: 800 };
+    const guides = { scaleLayout: true, scaleLimit: 3_600 };
+
+    expect(layoutScaleFor(canvas, guides, { width: 1_920, height: 1_080 })).toBeCloseTo(1.35);
+    expect(layoutScaleFor(canvas, guides, { width: 3_000, height: 2_000 })).toBeCloseTo(2.5);
+    expect(layoutScaleFor(canvas, { ...guides, scaleLimit: 1_800 }, { width: 3_000, height: 2_000 })).toBeCloseTo(1.5);
+    expect(layoutScaleFor(canvas, { ...guides, scaleLayout: false }, { width: 320, height: 240 })).toBe(1);
   });
 
   it("gives legacy image backgrounds the canvas color and full opacity", () => {
@@ -295,13 +359,13 @@ describe("project document resolution", () => {
     }, {
       kind: "set-page-guides",
       pageId: "page-index",
-      patch: { showVertical: true, showHorizontal: true, columns: 8, gutter: 24 }
+      patch: { scaleLayout: true, scaleLimit: 2_000, showVertical: true, showHorizontal: true, showGrid: true, snap: true, showSizes: true, columns: 8, gutter: 24, gridColumns: 10, gridRowSize: 48 }
     }]);
 
     expect(resolvePage(changed, "index", "desktop")).toMatchObject({
       canvas: { width: 1_240, minHeight: 920 },
       background: { type: "slideshow", assetVersionIds: ["image-one", "image-two"] },
-      guides: { showVertical: true, showHorizontal: true, columns: 8, gutter: 24 }
+      guides: { scaleLayout: true, scaleLimit: 2_000, showVertical: true, showHorizontal: true, showGrid: true, snap: true, showSizes: true, columns: 8, gutter: 24, gridColumns: 10, gridRowSize: 48 }
     });
     expect(resolvePage(changed, "index", "mobile").canvas).toMatchObject({ width: 360, minHeight: 780 });
     expect(() => applyCommands(document, [{
@@ -346,6 +410,79 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Background image opacity must be between 0 and 1"));
   });
 
+  it("persists a fixed-slot project color library and rejects ambiguous values", () => {
+    const document = createDocument();
+    const colorLibrary = Array.from({ length: projectColorLibrarySlotCount }, () => null);
+    colorLibrary[0] = "#227A8C";
+    colorLibrary[17] = "#F0A43A";
+
+    const changed = applyCommands(document, [{ kind: "set-project-color-library", colorLibrary }]);
+    expect(changed.settings.colorLibrary[0]).toBe("#227a8c");
+    expect(changed.settings.colorLibrary[17]).toBe("#f0a43a");
+
+    const duplicate = [...colorLibrary];
+    duplicate[1] = "#227a8c";
+    expect(() => applyCommands(document, [{ kind: "set-project-color-library", colorLibrary: duplicate }]))
+      .toThrow(new DocumentValidationError("Project color library cannot contain duplicate colours"));
+    expect(() => applyCommands(document, [{
+      kind: "set-project-color-library",
+      colorLibrary: Array.from({ length: projectColorLibrarySlotCount - 1 }, () => null)
+    }]))
+      .toThrow(new DocumentValidationError(`Project color library must have ${projectColorLibrarySlotCount} slots`));
+  });
+
+  it("creates, edits, duplicates, reorders, and safely deletes ordered pages", () => {
+    const document = createDocument();
+    const createdPage = {
+      ...structuredClone(document.pages[0]!),
+      id: "page-second",
+      title: "Second page",
+      slug: "second-page",
+      metadata: { title: "Second page", description: "" },
+      widgets: []
+    };
+    const created = applyCommands(document, [{ kind: "create-page", page: createdPage }]);
+    const edited = applyCommands(created, [{
+      kind: "set-page-details",
+      pageId: "page-second",
+      title: "About us",
+      slug: "about"
+    }]);
+    const source = edited.pages[0]!;
+    const newWidgetIds = Object.fromEntries(source.widgets.map((widget) => [widget.id, `copy-${widget.id}`]));
+    const duplicated = applyCommands(edited, [{
+      kind: "duplicate-page",
+      pageId: source.id,
+      newPageId: "page-index-copy",
+      newWidgetIds
+    }]);
+
+    expect(duplicated.pages.map((page) => page.slug)).toEqual(["index", "index-copy", "about"]);
+    expect(duplicated.pages[1]).toMatchObject({
+      id: "page-index-copy",
+      title: "Index copy",
+      metadata: { title: "Index copy" }
+    });
+    expect(duplicated.pages[1]!.widgets.map((widget) => widget.id)).toEqual(source.widgets.map((widget) => `copy-${widget.id}`));
+
+    const reordered = applyCommands(duplicated, [{
+      kind: "reorder-pages",
+      pageIds: ["page-second", "page-index", "page-index-copy"]
+    }]);
+    expect(reordered.pages.map((page) => page.id)).toEqual(["page-second", "page-index", "page-index-copy"]);
+
+    const deleted = applyCommands(reordered, [{ kind: "delete-page", pageId: "page-index" }]);
+    expect(deleted.pages.map((page) => page.id)).toEqual(["page-second", "page-index-copy"]);
+    expect(() => applyCommands(document, [{ kind: "delete-page", pageId: "page-index" }]))
+      .toThrow(new DocumentValidationError("The last page cannot be deleted"));
+    expect(() => applyCommands(created, [{
+      kind: "set-page-details",
+      pageId: "page-second",
+      title: "Duplicate slug",
+      slug: "index"
+    }])).toThrow(new DocumentValidationError("Duplicate page slug: index"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;
@@ -358,11 +495,11 @@ describe("project document resolution", () => {
 });
 
 const createDocument = (): ProjectDocument => ({
-  schemaVersion: 3,
+  schemaVersion: 5,
   id: "project-1",
   name: "Fixture",
   slug: "fixture",
-  settings: { language: "en" },
+  settings: { language: "en", colorLibrary: Array.from({ length: projectColorLibrarySlotCount }, () => null) },
   pages: [{
     id: "page-index",
     title: "Index",
@@ -370,7 +507,7 @@ const createDocument = (): ProjectDocument => ({
     metadata: { title: "Fixture", description: "Fixture description" },
     canvas: { width: 1000, minHeight: 800, background: "#fff" },
     background: { type: "color", color: "#fff" },
-    guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
+    guides: { scaleLayout: false, scaleLimit: 3_600, showVertical: false, showHorizontal: false, showGrid: false, snap: false, showSizes: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32, gridColumns: 8, gridRowSize: 64 },
     widgets: [
       {
         id: "home-field", name: "Field", type: "shape", visible: true, layoutOverrides: {},

@@ -381,10 +381,22 @@ redirect choices.
 **Done when:** an editor can make a parent and child page, assign readable URLs,
 reorder them, link between them, and publish a stable route tree.
 
+**Implemented slice (2026-08-24; P0.3 is not complete):** The document model,
+command API, and Pages panel now cover the independent-page lifecycle: append a
+blank page, edit a non-empty title and collision-free lowercase slug, duplicate
+the current page directly after its source with fresh page/widget IDs, reorder
+the complete set by drag/drop, and delete every page except the last one. The
+operation is server-validated and versioned with the ordinary draft command
+queue, rather than held in Studio UI state. The panel exposes the title and
+custom URL as real inline fields and keeps the selected page by stable ID after
+reorder. Nested routes/parents, hidden/draft visibility, internal page-link
+targets, inbound-link repair before deletion, redirects, and viewer navigation
+remain required before this P0.3 milestone can be called complete.
+
 ### P0.4 Absolute-position canvas editor
 
-Deliver the essential visual-editor loop: page selection; infinite/pannable,
-zoomable workspace around a bounded design canvas; direct select; multi-select;
+Deliver the essential visual-editor loop: page selection; a pannable workspace
+presented at an actual 100% scale around a bounded design canvas; direct select; multi-select;
 marquee select; drag; resize handles; rotate; keyboard nudge; copy/paste;
 duplicate; undo/redo; delete; lock; hide; and bring forward/send backward.
 Expose x/y/width/height/rotation/opacity and z-index as precise editable values,
@@ -1267,7 +1279,7 @@ or the P0 design gate complete.
 **Implementation status (2026-08-23): complete for this increment.** The
 Studio now has a shared-renderer Canvas mode and independent iframe Preview
 mode. The Canvas supplies accessible Studio-only hit targets, a labelled
-selection frame, eight resize handles, a rotation handle, zoom, precise
+selection frame, eight resize handles, a rotation handle, fixed 100% presentation, precise
 x/y/width/height/rotation fields, and Arrow/Shift+Arrow nudging. Gestures use
 unscaled design coordinates, pointer capture plus stable window-level Pointer
 Event completion, animation-frame transient rendering, exactly one typed
@@ -1282,7 +1294,7 @@ Desktop writes update base geometry and Mobile writes stay sparse.
 
 The proof now covers all resize anchors, rotated local-axis resizing, coordinate
 conversion, rotation normalization, sparse Mobile geometry, no-op suppression,
-Escape cancellation, non-100%-zoom drag/nudge/resize/rotate, Preview DOM
+Escape cancellation, actual-scale drag/nudge/resize/rotate, Preview DOM
 geometry, published Viewer geometry, publish immutability, and stale-draft
 recovery. The full P0.4 design surface remains intentionally unfinished:
 multi-selection, marquee, snapping, guides, alignment, groups, locks, z-order,
@@ -1325,7 +1337,8 @@ host.
    current page ID; duplicate IDs, unknown page IDs, invalid styles, and widget
    type/style mismatches fail before persistence. Text style edits may change
    only font ID, allowed weight, size, line height, letter spacing, color,
-   alignment, and semantic tag. Shape style edits may change only fill and
+   alignment, Text sizing mode (content-driven auto height or fixed clipped
+   height), fixed-box vertical anchoring, and semantic tag. Shape style edits may change only fill and
    corner radius, with ellipse radius remaining a viewer concern. Do not create
    generic JSON-path patches or allow untyped CSS blobs. New Text widgets must
    name a catalogue font; the server canonicalizes their fallback family and
@@ -1618,19 +1631,65 @@ only when loading/performance measurements justify that operational cost.
 The editor now presents the actual freeform authoring surface as the dominant
 full-screen canvas with small floating controls. Bottom-left Pages, Devices,
 Layers, and Widgets panels mirror the reference interaction model; bottom-right
-controls expose canvas/properties/project settings/help and an independent
-Preview surface. These panels are projections over the existing typed project
-document rather than a second editor model:
+controls expose vertical Guides and Project settings, while selecting a widget
+opens its Inspector and the independent eye control opens Preview. These panels
+are projections over the existing typed project document rather than a second
+editor model:
 
-- **Pages** lists and selects real pages but clearly states that create,
-  duplicate, delete, slug editing, and reorder are not implemented yet.
+**Dock/panel spatial contract (hardened 2026-08-24):** the four-tab left dock
+and two-tab right dock use one shared 224px control-panel width. Every floating
+panel uses that same exact width and the corresponding dock edge; its lower
+diamond pointer is positioned at the center of the actual source tab (including
+the Background panel's Layers origin). The vertical-lines control opens Guides;
+the sliders open Project settings; selecting a widget opens its Inspector
+directly. The obsolete cursor and Help dock controls are intentionally absent.
+Pointer-down outside the dock, active floating panel, project-name control, or
+active asset tray dismisses the panel. This is interaction chrome, not document
+state, so it cannot affect the Canvas, Preview, or published page. The left
+strip uses purpose-drawn page, desktop-device, stacked-layer, and add-widget
+line marks instead of Unicode approximations, and pairs with the small circular
+home button and subdued translucent-gray Readymag-style casing. The browser
+suite measures this invariant for Pages, Devices, Layers, Widgets, Guides, and
+Project settings, then proves that a Canvas click dismisses the transient panel.
+
+**Selected-widget contextual-control contract:** all current and future widget
+inspectors must treat pointer-down on their own selected widget hit target or
+selection frame as a continuation, never an outside click. Therefore clicking,
+moving, rotating, or resizing a selected widget keeps its active settings
+widget open. Selecting a different widget, a blank-canvas click, or unrelated
+editor chrome changes context and dismisses it. This is centralized through the
+stable Canvas `data-canvas-widget-id` / `data-selected-widget-id` markers rather
+than reimplemented by individual Text, Shape, Picture, or future widget panels.
+
+- **Pages** lists and selects real ordered pages; it creates a blank page,
+  saves title and custom-URL edits, duplicates, deletes whenever another page
+  remains, and accepts drag reordering.
 - **Devices** switches the real Desktop base layout and sparse Mobile override.
 - **Layers** lists real widgets by z-index and selects them; reorder, locking,
   grouping, hide, duplicate, and delete remain roadmap work.
-- **Widgets** creates working Text, Picture, Rectangle, and Ellipse widgets;
+- **Widgets** creates working Text, Picture, Rectangle, and Ellipse widgets.
+  A saved creation becomes the Canvas selection and is brought into the current
+  editor viewport, so a new Text widget cannot appear to be missing on a tall
+  page. Studio uses a client-ID helper that prefers `crypto.randomUUID()` and
+  generates an RFC 4122 v4 fallback when that browser method is absent, so local
+  HTTP authoring cannot fail before the typed creation command is sent. Text
+  starts with the Readymag-style auto-height rule: width and position are
+  authored geometry, while height is measured from the rendered wrapped text in
+  Canvas and only left/right width handles are exposed. Its Align popover can
+  change the persisted sizing mode to Fixed size, restoring all height handles,
+  clipping text that exceeds the stored box, and anchoring the text at its top or
+  bottom edge. The shared renderer owns both modes so Canvas, Preview, and Viewer
+  cannot drift. Its selected state has a centered right-edge Edit/Align/Rotate rail
+  with local popovers and follows the general selected-widget contextual-control
+  contract above. Rotate uses a direct degree field and quarter-turn
+  actions plus persistent horizontal/vertical reflections. The centered degree
+  field accepts three-digit values, previews on each valid input change, and
+  supports a vertical pointer drag. A click outside Canvas text controls clears
+  selection.
   unavailable Video and Button entries are visibly disabled and labelled
   Planned rather than acting as dead controls.
-- **Properties** uses the working typed inspectors and geometry commands.
+- **Inspector** opens when a widget is selected and uses the working typed
+  inspectors and geometry commands.
 - **Project settings** exposes the real title, public route, publish state,
   layout, Publish action, and Viewer link. Code, Domain, and Export are visibly
   disabled until their security and delivery milestones exist.
@@ -1658,7 +1717,7 @@ after 6.6.
 **Verified 2026-08-23:** the full workspace builds and typechecks; all 35 unit
 and API tests pass; and all six disposable Playwright journeys pass. The browser
 proof covered the exact root add menu, collection creation/count/filter, blank
-project creation and direct editor routing, the floating Widgets/Properties/
+project creation and direct editor routing, the floating Widgets/Inspector/
 Devices/Layers/Project-settings panels, existing geometry/conflict behavior,
 local typography and image privacy, Preview, and immutable publishing. A manual
 visual pass at the normal desktop viewport found no SteadyMag console errors.
@@ -1687,6 +1746,10 @@ places an opacity control directly over it, and retains the underlying solid col
 The control follows direct opacity semantics (100% is fully visible). The color
 surface is HSV, so its upper-right corner is the selected hue at full saturation
 and value rather than an HSL-white value.
+Its dark meta strip contains the real six-digit hex input beside the circular
+swatch, not a passive label: a complete valid value updates the Canvas preview
+immediately and Enter/blur commits one typed background command. Invalid input
+or Escape restores the persisted color without an accidental mutation.
 The opacity track is a complete retained-color-to-white gradient (not a
 progress fill), and the Color-tab swatch always uses that retained color. The
 empty Picture state is the compact drop/search card from the reference and opens
@@ -1694,6 +1757,8 @@ local upload directly rather than the saved-image tray; Layers
 uses the same base color for its Background thumbnail. The panel is an
 unscrolled Layers-anchored popover with a lower origin notch rather than a
 generic scrolling inspector or a blue active-tab outline.
+All floating editor panels now use the same dock-aligned width and source-tab
+notch contract, while a click elsewhere closes the transient control surface.
 Removing a Picture returns to the compact Picture source picker without changing
 the selected media mode.
 The stored fit/focal values remain renderer data until their direct-manipulation
@@ -1709,10 +1774,13 @@ pixels, switches to a numeric input on click, and stays long enough after
 pointer leave to be reached without racing the chrome. Dragging that diamond
 previews height locally and commits one layout-specific `set-page-layout`
 command on pointer-up; Escape/pointer cancel does not save. The boundary itself
-uses complementary light/dark edges so it remains legible over any color or
-media background. Short artboards remain centered, while taller artboards anchor
+uses a neutral light-gray, gently rounded outline so it remains legible over any
+color or media background without a heavy halo. Short artboards remain centered, while taller artboards anchor
 at the scrollable editor's top edge and use their actual bottom edge as the
 scroll endpoint—there is no editable space before or after the document.
+Holding the height diamond at the lower editor edge continuously extends the
+page and scrolls it with the handle, so a long layout can be made in one
+gesture.
 The background layer is fixed behind the entire editor viewport through that
 scrolling range. Its compact dark color UI is a real in-panel
 saturation/value surface and hue rail, not an invisible native color input
@@ -1722,21 +1790,47 @@ one durable background command on release. A Picture retains the currently
 selected solid color as its base layer; the Picture settings panel is itself a
 dimmed image preview with a centered numeric opacity scrubber and circular
 remove action, which previews opacity over that color during drag and commits on
-release. The diamond floats above the lower layout edge, and its
+release. The compact borderless blue diamond floats above the lower layout edge, and its
 short-layout geometry maps the visible lower edge one-to-one to pointer movement
-so a designer does not need repeated drags. **Guides** in the bottom-right tool dock
-opens a compact panel whose **Width centered** value controls the Desktop base
-width or Mobile sparse override. The same panel controls a vertical column
-overlay (count, gutter, margin) and horizontal row overlay (step). These guides
-are durable design intent in the page document but remain Studio-only DOM; they
-cannot leak into Preview or published pages.
+so a designer does not need repeated drags. **Guides** in the bottom-right tool
+dock opens a compact Readymag-style **Guides / Grid** panel whose **Width
+centered** value controls the Desktop base width or Mobile sparse override. The
+Guides tab controls the vertical column overlay (count, gutter, margin) and
+horizontal row overlay (step); Grid controls its own columns and row size. The
+lower Guides, Grid, Snap, and Sizes controls respectively toggle visible
+guides, the grid, grid snapping for direct manipulation, and selected-widget
+dimensions. These editor overlays are durable design intent but remain
+Studio-only DOM. **Scale layout**, however, is a Viewer-facing page property:
+it centers and scales the page until its width or height first fills the
+available viewport, capped by `Limit scale at` for the longest rendered edge.
+It is therefore shared by Canvas, Preview, and published Viewer output.
 
-**Persisted and rendering contract:** project schema v3 adds a discriminated
-page background and bounded guide settings while retaining the existing Canvas
-shape for a simple v1/v2 migration. The command layer owns three narrow
-operations: `set-page-background`, `set-page-layout`, and `set-page-guides`.
+**Preview presentation shell:** the Canvas eye now enters a separate
+non-editable, full-viewport authenticated Viewer surface. It clears selection,
+floating editor panels, asset trays, guides, and all Canvas hit targets before
+mounting the same `/api/preview` renderer output used by the project thumbnail
+and owner Preview route. A compact Readymag-style action strip remains above
+the page: Publish invokes the existing immutable-revision command; the eye
+opens Desktop/Tablet/Mobile preview settings; Share & Submit offers Copy Link
+only after a revision exists; and the pencil restores editing. The desktop,
+tablet, and mobile frame selectors and Stack all pages vertically option change
+the session-local preview presentation, while the remaining toggles establish
+the viewer-settings UI. Persisting those toggles into public-viewer navigation,
+branding, and progressive-media behavior remains P1 viewer-configuration work;
+the preview page content itself already comes from the shared published-page
+renderer rather than Canvas DOM.
+
+**Persisted and rendering contract:** project schema v5 retains the discriminated
+page background, bounded guide settings, and v4 project-scoped 22-slot nullable
+color library. It adds persisted Guides/Grid controls: `scaleLayout`, a bounded
+`scaleLimit`, grid visibility/columns/row size, snapping, and size readouts;
+migration preserves valid v4 palettes while supplying the new defaults. The
+command layer owns four narrow operations: `set-page-background`,
+`set-page-layout`, `set-page-guides`, and `set-project-color-library`.
 The App request schema mirrors those discriminators/ranges instead of accepting
-an arbitrary page JSON patch. Desktop layout size changes update the base
+an arbitrary page JSON patch. Every partial command schema must require at
+least one editable field beyond its discriminator and routing fields, rejecting
+empty style/content updates at the HTTP boundary. Desktop layout size changes update the base
 Canvas; Mobile changes remain sparse overrides. Canvas, authenticated Preview,
 and public Viewer all receive the same resolved background and immutable media
 context from `@steadymag/renderer`; Canvas suppresses the nested Viewer backdrop
@@ -1753,6 +1847,17 @@ awaiting the asset API and abandon their page mutation when navigation changes
 that ownership. The workspace library similarly drops superseded refreshes and
 invalidates outstanding reads on unmount.
 
+The project color library deliberately persists physical slots rather than a
+compact array: two large rows (four slots each) and two compact rows (seven
+slots each) match the editor palette and let a designer move a saved color into
+an otherwise empty prominent slot. A command rejects the wrong slot count,
+non-six-digit colors, and duplicate colors after case normalization. The color
+panel previews and applies a clicked swatch through the existing page-background
+command, while an independent palette command saves additions, removal, and
+drag/drop swaps. “Project” is functional now; “Global” remains visual-only
+until a workspace-level token model, permissions, and cross-project update
+semantics are specified.
+
 The revision asset manifest now distinguishes image and video entries and
 collects Picture-widget media plus page-background media. A background asset
 must be ready, have the expected image/MP4 kind, and belong to the active
@@ -1762,36 +1867,39 @@ delivery requires a revision-reference row and uses an immutable version URL.
 Historical image-only revision manifests are normalized when read so schema-v3
 support does not break already-published Pictures.
 
-**Proof requirements and evidence:** document tests cover v2-to-v3 defaults,
-all three page command families, Desktop/Mobile size resolution, invalid layout
-bounds, and background media collection. Renderer tests cover viewport color,
-responsive background images/slides, focal position, reduced-motion fallback,
-local video markup, and the Canvas's one-backdrop composition. Asset tests cover MP4 signature rejection, workspace
-isolation, public-before-publish denial, manifest typing, object cleanup, and
-public source access after a revision reference. The browser journey changes
-color through the compact background picker, reveals and directly edits height,
-proves the delayed height-readout cooldown, drags height, changes centered
-width, toggles both guide overlays, chooses image and slideshow backgrounds,
+**Proof requirements and evidence:** document tests cover v1/v2/v3/v4-to-v5
+defaults, preserved v4 palette slots, all four authoring command families,
+grid/scale bounds, and Desktop/Mobile size resolution. Renderer tests cover
+viewport color, responsive background images/slides, focal position,
+reduced-motion fallback, local video markup, the Canvas's one-backdrop
+composition, and scale-layout document markup. Asset tests cover MP4 signature
+rejection, workspace isolation, public-before-publish denial, manifest typing,
+object cleanup, and public source access after a revision reference. The browser
+journey changes color through the compact background picker, reveals and directly
+edits height, proves the delayed height-readout cooldown, drags height, changes
+centered width, toggles Guides/Grid/Snap/Sizes, verifies a scaled Canvas and
+Preview, verifies Preview removes Canvas authoring chrome while exposing the
+compact settings/share/edit controls, chooses image and slideshow backgrounds,
 uploads an MP4, publishes, and proves the public revision uses the stored width
 and authorized immutable video URL.
 
 **Deliberate boundaries:** this is not the full P0.4 snapping system or P1.4
-video widget. Columns/rows are visual guides only; arbitrary dragged ruler
-guides, snap candidates, alignment distribution, Scale Layout, per-background
-layout overrides, slideshow reordering/transitions, video transcoding/posters,
-and media deletion/garbage collection remain separate increments. Page
-backgrounds are currently shared across layouts, while centered width/height
-are layout-specific; add responsive background overrides only with the general
-responsive-style override contract so this feature does not invent a second
-inheritance system.
+video widget. Grid snapping is intentionally a predictable nearest-grid step,
+not yet snapping to arbitrary rulers, widget edges/centers, alignment
+distribution, or a draggable guide system. Per-background layout overrides,
+slideshow reordering/transitions, video transcoding/posters, and media
+deletion/garbage collection remain separate increments. Page backgrounds are
+currently shared across layouts, while centered width/height are layout-specific;
+add responsive background overrides only with the general responsive-style
+override contract so this feature does not invent a second inheritance system.
 
-**Next executable gate:** implement P0.3's ordered page lifecycle through typed
-commands and service ownership checks, then connect it to the existing Pages
-panel. The acceptance journey is: create a page, rename and change its slug,
-duplicate it with fresh page/widget IDs, reorder it, navigate to it, publish,
-and prove stable internal links plus direct public routing. Do not widen motion,
-templates, or arbitrary layer operations until that multi-page workflow is
-authoritative in Canvas, Preview, and Viewer.
+**Next executable gate:** complete the remaining safe routing core of P0.3:
+add parent-page relationships and hidden/draft page state, resolve the resulting
+nested route tree in Canvas/Preview/Viewer, and make page deletion surface and
+repair inbound links before it becomes destructive. Preserve the now-shipped
+typed title/slug/duplicate/reorder/delete commands as the only persistence seam;
+do not widen motion, templates, or arbitrary layer operations until multi-page
+routing and link integrity are authoritative in Canvas, Preview, and Viewer.
 
 **Verified 2026-08-24:** the full workspace builds and typechecks; all 43 unit
 and API tests pass. A fresh disposable Compose browser proof exercises the color

@@ -16,6 +16,8 @@ export const resolveWidget = (widget: Widget, layout: LayoutName): ResolvedWidge
     width: override?.width ?? baseGeometry.width,
     height: override?.height ?? baseGeometry.height,
     rotation: override?.rotation ?? baseGeometry.rotation,
+    flipX: override?.flipX ?? baseGeometry.flipX ?? false,
+    flipY: override?.flipY ?? baseGeometry.flipY ?? false,
     zIndex: override?.zIndex ?? baseGeometry.zIndex,
     opacity: override?.opacity ?? baseGeometry.opacity
   };

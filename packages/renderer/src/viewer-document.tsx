@@ -43,9 +43,28 @@ export const renderViewerDocument = ({
   </head>
   <body data-steadymag-viewer="true" data-preview="${preview}">
     ${pageMarkup}
+    ${page.guides.scaleLayout ? `<script>${layoutScaleScript}</script>` : ""}
   </body>
 </html>`;
 };
+
+const layoutScaleScript = `(() => {
+  const update = () => {
+    document.querySelectorAll('.sm-viewer.is-layout-scaled').forEach((viewer) => {
+      const width = Number(viewer.dataset.canvasWidth);
+      const height = Number(viewer.dataset.canvasHeight);
+      const limit = Number(viewer.dataset.scaleLimit);
+      if (!(width > 0) || !(height > 0) || !(limit > 0)) return;
+      const fit = Math.min(viewer.clientWidth / width, viewer.clientHeight / height);
+      const scale = Math.max(.001, Math.min(fit, limit / Math.max(width, height)));
+      viewer.style.setProperty('--sm-layout-scale', String(scale));
+      viewer.style.setProperty('--sm-scaled-canvas-width', (width * scale) + 'px');
+      viewer.style.setProperty('--sm-scaled-canvas-height', (height * scale) + 'px');
+    });
+  };
+  window.addEventListener('resize', update, { passive: true });
+  update();
+})();`;
 
 const escapeHtml = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");

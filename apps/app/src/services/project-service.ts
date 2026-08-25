@@ -330,11 +330,11 @@ const slugify = (name: string): string => name
   .replace(/^-+|-+$/g, "") || "project";
 
 const createBlankDocument = (id: string, name: string, slug: string): ProjectDocument => ({
-  schemaVersion: 3,
+  schemaVersion: 5,
   id,
   name,
   slug,
-  settings: { language: "en" },
+  settings: { language: "en", colorLibrary: Array.from({ length: 22 }, () => null) },
   pages: [{
     id: randomUUID(),
     title: "Home",
@@ -343,7 +343,7 @@ const createBlankDocument = (id: string, name: string, slug: string): ProjectDoc
     canvas: { width: 1440, minHeight: 900, background: "#f2f0ec" },
     mobileCanvasOverride: { width: 390, minHeight: 760 },
     background: { type: "color", color: "#f2f0ec" },
-    guides: { showVertical: false, showHorizontal: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32 },
+    guides: { scaleLayout: false, scaleLimit: 3_600, showVertical: false, showHorizontal: false, showGrid: false, snap: false, showSizes: false, columns: 6, gutter: 20, margin: 20, horizontalStep: 32, gridColumns: 8, gridRowSize: 64 },
     widgets: []
   }]
 });

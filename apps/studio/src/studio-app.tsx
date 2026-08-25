@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AssetRenderContext,
@@ -12,6 +12,7 @@ import type {
   PictureWidget,
   PictureStylePatch,
   ProjectCommand,
+  ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
   ShapeStylePatch,
@@ -24,6 +25,7 @@ import { resolvePageUnchecked } from "@steadymag/document-model/resolve-page";
 import { fontCatalog, getFont } from "@steadymag/font-catalog";
 
 import { CanvasEditor } from "./canvas-editor.js";
+import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
 import { SystemScreen } from "./system-screen.js";
 
@@ -43,8 +45,13 @@ interface StudioProject {
 }
 
 type SurfaceMode = "canvas" | "preview";
+type PreviewPanel = "settings" | "share" | null;
+type PreviewDevice = "desktop" | "tablet" | "mobile";
 type NewWidgetType = "text" | "rectangle" | "ellipse";
+type TextControl = "edit" | "align" | "rotate" | null;
 type EditorPanel = "pages" | "devices" | "layers" | "widgets" | "background" | "guides" | "settings" | "inspector" | null;
+type EditorDockIconName = "pages" | "devices" | "layers" | "widgets";
+type EditorUtilityDockIconName = "guides" | "settings";
 
 interface ImageAsset {
   kind: "image";
@@ -65,6 +72,73 @@ interface BackgroundPreview {
   background: PageBackground;
 }
 
+interface PreviewOptions {
+  buttonsOnTop: boolean;
+  customCursor: boolean;
+  navigationArrows: boolean;
+  pageCounter: boolean;
+  progressiveImages: boolean;
+  projectMenu: boolean;
+  readymagBranding: boolean;
+  shareButton: boolean;
+  stackPages: boolean;
+}
+
+const initialPreviewOptions = (): PreviewOptions => ({
+  buttonsOnTop: false,
+  customCursor: false,
+  navigationArrows: false,
+  pageCounter: false,
+  progressiveImages: false,
+  projectMenu: false,
+  readymagBranding: true,
+  shareButton: false,
+  stackPages: false
+});
+
+// Palette slots are deliberately physical positions. New colors start in the
+// compact rows, leaving the larger slots available for deliberate promotion.
+const projectColorLibrarySmallSlots = Array.from({ length: 14 }, (_, index) => index);
+const projectColorLibraryLargeSlots = Array.from({ length: 8 }, (_, index) => index + projectColorLibrarySmallSlots.length);
+
+// Contextual controls belong to the current selection. A pointer-down on that
+// selected widget (or its selection frame) continues the same edit instead of
+// being treated as an outside click that dismisses its settings panel.
+const isSelectedWidgetCanvasInteraction = (target: Element, selectedWidgetId: string | null): boolean => {
+  if (!selectedWidgetId) return false;
+  const canvasTarget = target.closest<HTMLElement>("[data-canvas-widget-id], [data-selected-widget-id]");
+  return canvasTarget?.dataset.canvasWidgetId === selectedWidgetId || canvasTarget?.dataset.selectedWidgetId === selectedWidgetId;
+};
+
+const EditorDockIcon = ({ name }: { name: EditorDockIconName }) => {
+  if (name === "pages") {
+    return <span aria-hidden="true" className="editor-dock-icon editor-dock-icon-pages"><span>1</span></span>;
+  }
+
+  if (name === "devices") {
+    return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><rect height="14" rx="1.5" width="19" x="6.5" y="5.5" /><path d="M3.5 24.5h25" /></svg>;
+  }
+
+  if (name === "layers") {
+    return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><path d="m16 3.5 12 7-12 7-12-7 12-7Z" /><path d="m4 16 12 7 12-7M4 21.5l12 7 12-7" /></svg>;
+  }
+
+  return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><path d="M16 3.5v25M3.5 16h25" /></svg>;
+};
+
+const EditorUtilityDockIcon = ({ name }: { name: EditorUtilityDockIconName }) => {
+  if (name === "guides") {
+    return <svg aria-hidden="true" className="editor-utility-dock-icon" viewBox="0 0 32 32"><path d="M8 4v24M16 4v24M24 4v24" /></svg>;
+  }
+  return <svg aria-hidden="true" className="editor-utility-dock-icon" viewBox="0 0 32 32"><path d="M6 8h20M6 16h20M6 24h20" /><circle cx="12" cy="8" r="2.2" /><circle cx="21" cy="16" r="2.2" /><circle cx="15" cy="24" r="2.2" /></svg>;
+};
+
+const EditorPreviewIcon = () => <svg aria-hidden="true" className="editor-preview-icon" viewBox="0 0 36 36"><path d="M3.5 18s5.4-9 14.5-9 14.5 9 14.5 9-5.4 9-14.5 9S3.5 18 3.5 18Z" /><circle cx="18" cy="18" r="5.5" /></svg>;
+
+const PreviewSettingsIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m12.7 4.8 14.6 0 7.3 7.3v15.8l-7.3 7.3H12.7l-7.3-7.3V12.1l7.3-7.3Z" /><path d="M10.2 20s3.6-5.5 9.8-5.5 9.8 5.5 9.8 5.5-3.6 5.5-9.8 5.5-9.8-5.5-9.8-5.5Z" /><circle cx="20" cy="20" r="3.1" /></svg>;
+const PreviewShareIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="M20 30V5" /><path d="m11.5 13.5L20 5l8.5 8.5" /><path d="M8 19.5v13h24v-13" /></svg>;
+const PreviewEditIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m9 31 4.2-10.1L27.1 7l5.9 5.9-13.9 13.9L9 31Z" /><path d="m23.5 10.6 5.9 5.9" /></svg>;
+
 export const StudioApp = () => {
   const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
@@ -78,11 +152,17 @@ export const StudioApp = () => {
   const [layout, setLayout] = useState<LayoutName>("desktop");
   const [pageId, setPageId] = useState<string | null>(null);
   const [widgetId, setWidgetId] = useState<string | null>(null);
+  const [revealWidgetId, setRevealWidgetId] = useState<string | null>(null);
+  const [textControl, setTextControl] = useState<TextControl>(null);
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>("canvas");
+  const [previewPanel, setPreviewPanel] = useState<PreviewPanel>(null);
+  const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
+  const [previewOptions, setPreviewOptions] = useState<PreviewOptions>(initialPreviewOptions);
   const [editorPanel, setEditorPanel] = useState<EditorPanel>("pages");
+  const [pageDrafts, setPageDrafts] = useState<Record<string, { title: string; slug: string }>>({});
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [backgroundPanelTab, setBackgroundPanelTab] = useState<PageBackground["type"] | null>(null);
   const [backgroundPreview, setBackgroundPreview] = useState<BackgroundPreview | null>(null);
-  const [zoom, setZoom] = useState(0.75);
   const [publicViewerOrigin, setPublicViewerOrigin] = useState("http://viewer.localhost");
   const [notice, setNotice] = useState("Checking local instance…");
   const [busy, setBusy] = useState(false);
@@ -91,6 +171,7 @@ export const StudioApp = () => {
   const pendingDraftWritesRef = useRef(0);
   const busyOperationsRef = useRef(0);
   const projectRef = useRef<StudioProject | null>(null);
+  const pageIdRef = useRef<string | null>(null);
   const projectLoadRequestRef = useRef(0);
 
   const page = useMemo(
@@ -123,6 +204,23 @@ export const StudioApp = () => {
   }, []);
 
   useEffect(() => {
+    if (!editorPanel && !previewPanel) return;
+
+    const closePanelOnPointerDown = (event: PointerEvent): void => {
+      if (!(event.target instanceof Element)) return;
+      if (
+        event.target.closest(".editor-floating-panel, .editor-dock, .editor-asset-tray, .preview-controls, .preview-floating-panel") ||
+        isSelectedWidgetCanvasInteraction(event.target, widgetId)
+      ) return;
+      setEditorPanel(null);
+      setPreviewPanel(null);
+    };
+
+    document.addEventListener("pointerdown", closePanelOnPointerDown);
+    return () => document.removeEventListener("pointerdown", closePanelOnPointerDown);
+  }, [editorPanel, previewPanel, widgetId]);
+
+  useEffect(() => {
     if (!identity) return;
     if (!routeProjectId) {
       projectLoadRequestRef.current += 1;
@@ -131,6 +229,11 @@ export const StudioApp = () => {
       setAssets({});
       setPageId(null);
       setWidgetId(null);
+      setRevealWidgetId(null);
+      setPageDrafts({});
+      setDraggedPageId(null);
+      setPreviewPanel(null);
+      setPreviewOptions(initialPreviewOptions());
       setNotice("Workspace ready.");
       return;
     }
@@ -141,8 +244,23 @@ export const StudioApp = () => {
   useEffect(() => {
     if (widgetId && !page?.widgets.some((candidate) => candidate.id === widgetId)) {
       setWidgetId(null);
+      setTextControl(null);
     }
   }, [page, widgetId]);
+
+  useEffect(() => {
+    if (widget?.type !== "text") return;
+
+    const deselectTextOnOutsidePointerDown = (event: PointerEvent): void => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest(".canvas-editor-overlay, .text-context-controls")) return;
+      setWidgetId(null);
+      setTextControl(null);
+    };
+
+    document.addEventListener("pointerdown", deselectTextOnOutsidePointerDown);
+    return () => document.removeEventListener("pointerdown", deselectTextOnOutsidePointerDown);
+  }, [widget?.id, widget?.type]);
 
   useEffect(() => {
     setBackgroundPanelTab(null);
@@ -152,6 +270,10 @@ export const StudioApp = () => {
   useEffect(() => {
     projectRef.current = project;
   }, [project]);
+
+  useEffect(() => {
+    pageIdRef.current = pageId;
+  }, [pageId]);
 
   const beginBusy = (): void => {
     busyOperationsRef.current += 1;
@@ -200,8 +322,14 @@ export const StudioApp = () => {
       setAssets(draft.assets);
       setPageId(draft.project.draftDocument.pages[0]?.id ?? null);
       setWidgetId(null);
+      setRevealWidgetId(null);
+      setPageDrafts({});
+      setDraggedPageId(null);
       setLayout("desktop");
       setSurfaceMode("canvas");
+      setPreviewPanel(null);
+      setPreviewDevice("desktop");
+      setPreviewOptions(initialPreviewOptions());
       setEditorPanel("pages");
       setNotice("Draft loaded. Canvas and Preview share the public renderer.");
     } catch (error) {
@@ -323,6 +451,128 @@ export const StudioApp = () => {
     }
   };
 
+  const changePageDraft = (targetPageId: string, patch: Partial<{ title: string; slug: string }>): void => {
+    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
+    if (!source) return;
+    setPageDrafts((current) => ({
+      ...current,
+      [targetPageId]: { title: current[targetPageId]?.title ?? source.title, slug: current[targetPageId]?.slug ?? source.slug, ...patch }
+    }));
+  };
+
+  const discardPageDraft = (targetPageId: string): void => {
+    setPageDrafts((current) => {
+      if (!(targetPageId in current)) return current;
+      const next = { ...current };
+      delete next[targetPageId];
+      return next;
+    });
+  };
+
+  const savePageDetails = async (targetPageId: string): Promise<void> => {
+    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
+    const draft = pageDrafts[targetPageId];
+    if (!source || !draft) return;
+    const title = draft.title.trim();
+    const slug = draft.slug.trim().replace(/^\/+/, "");
+    if (!title) {
+      setNotice("A page title is required.");
+      return;
+    }
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+      setNotice("Custom URL uses lowercase letters, numbers, and hyphens.");
+      return;
+    }
+    if (source.title === title && source.slug === slug) {
+      discardPageDraft(targetPageId);
+      return;
+    }
+    if (await save({ kind: "set-page-details", pageId: targetPageId, title, slug })) {
+      discardPageDraft(targetPageId);
+      setNotice("Page title and URL saved.");
+    }
+  };
+
+  const addPage = async (): Promise<void> => {
+    if (!project || !page) return;
+    const pages = project.draftDocument.pages;
+    const title = nextPageTitle(pages.map((candidate) => candidate.title));
+    const slug = nextPageSlug(pages.map((candidate) => candidate.slug));
+    const createdPage = {
+      id: createClientId(),
+      title,
+      slug,
+      metadata: { title, description: "" },
+      canvas: structuredClone(page.canvas),
+      ...(page.mobileCanvasOverride ? { mobileCanvasOverride: structuredClone(page.mobileCanvasOverride) } : {}),
+      background: structuredClone(page.background),
+      guides: structuredClone(page.guides),
+      widgets: []
+    };
+    if (await save({ kind: "create-page", page: createdPage })) {
+      if (pageIdRef.current === page.id) {
+        setPageId(createdPage.id);
+        setWidgetId(null);
+      }
+      setNotice("Blank page added.");
+    }
+  };
+
+  const duplicatePage = async (sourcePageId: string): Promise<void> => {
+    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === sourcePageId);
+    if (!source) return;
+    const newPageId = createClientId();
+    const newWidgetIds = Object.fromEntries(source.widgets.map((widget) => [widget.id, createClientId()]));
+    if (await save({ kind: "duplicate-page", pageId: sourcePageId, newPageId, newWidgetIds })) {
+      if (pageIdRef.current === sourcePageId) {
+        setPageId(newPageId);
+        setWidgetId(null);
+      }
+      setNotice("Page duplicated.");
+    }
+  };
+
+  const deletePage = async (targetPageId: string): Promise<void> => {
+    const pages = projectRef.current?.draftDocument.pages ?? [];
+    if (pages.length <= 1) {
+      setNotice("The last page cannot be deleted.");
+      return;
+    }
+    const index = pages.findIndex((candidate) => candidate.id === targetPageId);
+    if (index < 0) return;
+    const replacement = pages[index + 1] ?? pages[index - 1];
+    if (await save({ kind: "delete-page", pageId: targetPageId })) {
+      if (pageIdRef.current === targetPageId) {
+        setPageId(replacement!.id);
+        setWidgetId(null);
+      }
+      discardPageDraft(targetPageId);
+      setNotice("Page deleted.");
+    }
+  };
+
+  const beginPageDrag = (targetPageId: string, event: ReactDragEvent<HTMLElement>): void => {
+    if (busy) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", targetPageId);
+    setDraggedPageId(targetPageId);
+  };
+
+  const finishPageDrop = async (targetPageId: string, event: ReactDragEvent<HTMLElement>): Promise<void> => {
+    event.preventDefault();
+    const sourcePageId = draggedPageId ?? event.dataTransfer.getData("text/plain");
+    setDraggedPageId(null);
+    if (!sourcePageId || sourcePageId === targetPageId) return;
+    const currentPages = projectRef.current?.draftDocument.pages;
+    if (!currentPages) return;
+    const pageIds = movePageId(currentPages.map((candidate) => candidate.id), sourcePageId, targetPageId);
+    if (pageIds.length !== currentPages.length) return;
+    if (await save({ kind: "reorder-pages", pageIds })) setNotice("Page order saved.");
+  };
+
   const publish = async (): Promise<void> => {
     if (!project || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
     const targetProject = project;
@@ -375,6 +625,10 @@ export const StudioApp = () => {
     void save({ kind: "set-page-guides", pageId: page.id, patch });
   };
 
+  const saveProjectColorLibrary = (colorLibrary: ProjectColorLibrary): void => {
+    void save({ kind: "set-project-color-library", colorLibrary });
+  };
+
   const createWidget = async (type: NewWidgetType): Promise<void> => {
     if (!page || !resolvedPage || !project) return;
     const widget = makeWidget({
@@ -388,7 +642,9 @@ export const StudioApp = () => {
     });
     if (await save({ kind: "create-widget", pageId: page.id, widget })) {
       setWidgetId(widget.id);
-      setEditorPanel("inspector");
+      setRevealWidgetId(widget.id);
+      setEditorPanel(type === "text" ? null : "inspector");
+      setTextControl(null);
       setNotice(`${widget.name} added to the ${layout} layout.`);
     }
   };
@@ -548,6 +804,7 @@ export const StudioApp = () => {
     });
     if (await save({ kind: "create-widget", pageId: page.id, widget: picture })) {
       setWidgetId(picture.id);
+      setRevealWidgetId(picture.id);
       setEditorPanel("inspector");
       setAssetTrayTarget(undefined);
       setNotice(`${picture.name} added to the ${layout} layout.`);
@@ -599,11 +856,53 @@ export const StudioApp = () => {
     return <main className="editor-loading"><span className="system-avatar">S</span><p>{notice}</p></main>;
   }
 
-  const previewUrl = `/api/preview/${project.id}/${page.slug}?layout=${layout}&revision=${project.draftVersion}`;
+  const previewLayout: LayoutName = previewDevice === "mobile" ? "mobile" : "desktop";
+  const previewUrlFor = (candidate: ProjectDocument["pages"][number]): string =>
+    `/api/preview/${project.id}/${candidate.slug}?layout=${previewLayout}&revision=${project.draftVersion}`;
+  const previewPages = previewOptions.stackPages ? project.draftDocument.pages : [page];
+  const enterPreview = (): void => {
+    setWidgetId(null);
+    setEditorPanel(null);
+    setAssetTrayTarget(undefined);
+    setBackgroundAssetMode(null);
+    setBackgroundPanelTab(null);
+    setBackgroundPreview(null);
+    setPreviewPanel(null);
+    setPreviewDevice(layout === "mobile" ? "mobile" : "desktop");
+    setSurfaceMode("preview");
+  };
+  const exitPreview = (): void => {
+    setPreviewPanel(null);
+    setSurfaceMode("canvas");
+  };
+  const setPreviewOption = (key: keyof PreviewOptions, value: boolean): void => {
+    setPreviewOptions((current) => ({ ...current, [key]: value }));
+  };
+  const copyPreviewLink = async (): Promise<void> => {
+    if (!project.publishedRevisionId || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(`${publicViewerOrigin}/p/${project.slug}`);
+      setNotice("Published link copied.");
+    } catch {
+      setNotice("Could not copy the published link.");
+    }
+  };
   const togglePanel = (panel: Exclude<EditorPanel, null>): void => setEditorPanel((current) => current === panel ? null : panel);
   const selectWidget = (selectedWidgetId: string | null): void => {
     setWidgetId(selectedWidgetId);
+    const selected = page?.widgets.find((candidate) => candidate.id === selectedWidgetId);
+    if (selected?.type === "text") {
+      setEditorPanel(null);
+      // Canvas movement and resize gestures reselect their target on pointer-down.
+      // Keep the active text popover for the same target: it is a continuation
+      // of that text edit, not an outside click. Selecting another text still
+      // starts a fresh contextual editing session.
+      if (selectedWidgetId !== widgetId) setTextControl(null);
+      return;
+    }
+    setTextControl(null);
     if (selectedWidgetId) setEditorPanel("inspector");
+    else setEditorPanel((current) => current === "inspector" ? null : current);
   };
   const activeBackgroundTab = backgroundPanelTab ?? page.background.type;
   const persistedBackgroundColor = pageBackgroundColor(page.background, page.canvas.background);
@@ -620,23 +919,14 @@ export const StudioApp = () => {
   const backgroundColorStyle = { "--background-color": backgroundColor } as CSSProperties;
 
   return (
-    <main className="editor-shell">
-      <header className="editor-statusbar">
-        <button className="editor-project-name" onClick={() => togglePanel("settings")} type="button">
-          <strong>{project.name}</strong>
-          <span className="draft-state">{busy ? "Saving…" : `Draft v${project.draftVersion}`}</span>
-        </button>
+    <main className={`editor-shell${surfaceMode === "preview" ? " is-preview-mode" : ""}`}>
+      <div className="editor-visually-hidden">
+        <span className="draft-state">{busy ? "Saving…" : `Draft v${project.draftVersion}`}</span>
         <p role="status">{notice}</p>
-      </header>
+      </div>
 
       <section aria-label="Shared renderer canvas" className="canvas-column editor-canvas-column">
-        <div aria-label="Canvas zoom" className="editor-zoom-controls" role="group">
-          <button aria-label="Zoom out" disabled={zoom <= 0.4} onClick={() => setZoom((current) => Math.max(0.4, Number((current - 0.1).toFixed(1))))} type="button">−</button>
-          <span>{Math.round(zoom * 100)}%</span>
-          <button aria-label="Zoom in" disabled={zoom >= 1.2} onClick={() => setZoom((current) => Math.min(1.2, Number((current + 0.1).toFixed(1))))} type="button">+</button>
-        </div>
-
-        {(assetTrayTarget !== undefined || backgroundAssetMode !== null) && (
+        {surfaceMode === "canvas" && (assetTrayTarget !== undefined || backgroundAssetMode !== null) && (
           <section aria-label="Image library" className="asset-tray editor-asset-tray">
             <div>
               <strong>{backgroundAssetMode === "slideshow" ? "Add slideshow image" : typeof assetTrayTarget === "string" ? "Replace image" : "Add picture"}</strong>
@@ -673,13 +963,20 @@ export const StudioApp = () => {
               }
               onSelect={selectWidget}
               page={resolvedPage}
+              revealWidgetId={revealWidgetId}
               selectedWidgetId={widgetId}
               videoUrlFor={privateVideoUrl}
-              zoom={zoom}
+              zoom={1}
             />
           ) : (
-            <div className={`preview-column is-${layout}`}>
-              <iframe key={previewUrl} src={previewUrl} title="Shared Viewer preview" />
+            <div aria-label="Published-page preview" className={`preview-surface is-${previewDevice}${previewOptions.stackPages ? " is-stacked" : ""}`}>
+              {previewPages.map((candidate) => (
+                <iframe
+                  key={`${candidate.id}-${previewUrlFor(candidate)}`}
+                  src={previewUrlFor(candidate)}
+                  title={candidate.id === page.id ? "Shared Viewer preview" : `Shared Viewer preview: ${candidate.title}`}
+                />
+              ))}
             </div>
           )}
         </section>
@@ -688,50 +985,107 @@ export const StudioApp = () => {
       <button aria-label="Back to projects" className="editor-home-button" onClick={navigateHome} type="button">S</button>
 
       <nav aria-label="Editor panels" className="editor-dock editor-dock-left">
-        <button aria-label="Pages" aria-pressed={editorPanel === "pages"} onClick={() => togglePanel("pages")} type="button"><span>1</span></button>
-        <button aria-label="Devices" aria-pressed={editorPanel === "devices"} onClick={() => togglePanel("devices")} type="button"><span className="device-glyph">▱</span></button>
-        <button aria-label="Layers" aria-pressed={editorPanel === "layers"} onClick={() => togglePanel("layers")} type="button"><span>◇</span></button>
-        <button aria-label="Widgets" aria-pressed={editorPanel === "widgets"} onClick={() => togglePanel("widgets")} type="button"><span>＋</span></button>
+        <button aria-label="Pages" aria-pressed={editorPanel === "pages"} onClick={() => togglePanel("pages")} type="button"><EditorDockIcon name="pages" /></button>
+        <button aria-label="Devices" aria-pressed={editorPanel === "devices"} onClick={() => togglePanel("devices")} type="button"><EditorDockIcon name="devices" /></button>
+        <button aria-label="Layers" aria-pressed={editorPanel === "layers"} onClick={() => togglePanel("layers")} type="button"><EditorDockIcon name="layers" /></button>
+        <button aria-label="Widgets" aria-pressed={editorPanel === "widgets"} onClick={() => togglePanel("widgets")} type="button"><EditorDockIcon name="widgets" /></button>
       </nav>
 
       <nav aria-label="Canvas tools" className="editor-dock editor-dock-right">
-        <button aria-label="Guides" aria-pressed={editorPanel === "guides"} onClick={() => { setSurfaceMode("canvas"); togglePanel("guides"); }} type="button"><span>⌁</span></button>
-        <button aria-label="Properties" aria-pressed={editorPanel === "inspector"} onClick={() => togglePanel("inspector")} type="button"><span>☷</span></button>
-        <button aria-label="Project settings" aria-pressed={editorPanel === "settings"} onClick={() => togglePanel("settings")} type="button"><span>≋</span></button>
-        <button aria-label="Help" onClick={() => setNotice("Choose a panel, add a widget, then drag or resize it directly on the canvas.")} type="button"><span>?</span></button>
+        <button aria-label="Guides" aria-pressed={editorPanel === "guides"} onClick={() => { setSurfaceMode("canvas"); togglePanel("guides"); }} type="button"><EditorUtilityDockIcon name="guides" /></button>
+        <button aria-label="Project settings" aria-pressed={editorPanel === "settings"} onClick={() => togglePanel("settings")} type="button"><EditorUtilityDockIcon name="settings" /></button>
       </nav>
       <button
-        aria-label={surfaceMode === "preview" ? "Return to canvas" : "Preview"}
-        aria-pressed={surfaceMode === "preview"}
+        aria-label="Preview"
+        aria-pressed={false}
         className="editor-preview-button"
-        onClick={() => setSurfaceMode((mode) => mode === "canvas" ? "preview" : "canvas")}
+        onClick={enterPreview}
         type="button"
-      >◉</button>
+      ><EditorPreviewIcon /></button>
 
       {editorPanel === "pages" && (
-        <aside aria-label="Pages" className="editor-floating-panel editor-panel-left pages-panel">
-          <header><h2>Pages</h2><span>{project.draftDocument.pages.length}</span></header>
+        <aside aria-label="Pages" className="editor-floating-panel editor-panel-left panel-origin-pages pages-panel">
+          <header className="pages-panel-heading">
+            <h2>Pages</h2>
+            <span aria-hidden="true" className="pages-panel-heading-tools"><i>←</i><i>→</i><b>■</b><b>▪</b></span>
+          </header>
           <div className="page-panel-list">
-            {project.draftDocument.pages.map((candidate, index) => (
-              <button
-                aria-pressed={candidate.id === page.id}
-                className={candidate.id === page.id ? "is-selected" : ""}
+            {project.draftDocument.pages.map((candidate, index) => {
+              const selected = candidate.id === page.id;
+              const draft = pageDrafts[candidate.id] ?? { title: candidate.title, slug: candidate.slug };
+              return <article
+                aria-label={`Page ${index + 1}: ${candidate.title}`}
+                aria-roledescription="Draggable page"
+                className={`page-panel-card${selected ? " is-selected" : ""}${draggedPageId === candidate.id ? " is-dragging" : ""}`}
+                draggable={!busy}
                 key={candidate.id}
-                onClick={() => { setPageId(candidate.id); setWidgetId(null); }}
-                type="button"
+                onDragEnd={() => setDraggedPageId(null)}
+                onDragOver={(event) => event.preventDefault()}
+                onDragStart={(event) => beginPageDrag(candidate.id, event)}
+                onDrop={(event) => void finishPageDrop(candidate.id, event)}
               >
-                <span style={{ background: pageBackgroundColor(candidate.background, candidate.canvas.background) }}><b>{index + 1}</b></span>
-                <strong>{candidate.title}</strong>
-                <small>/{candidate.slug}</small>
-              </button>
-            ))}
+                <button
+                  aria-label={`Open ${candidate.title}`}
+                  aria-pressed={selected}
+                  className="page-panel-thumbnail"
+                  onClick={() => { setPageId(candidate.id); setWidgetId(null); }}
+                  style={{ background: pageBackgroundColor(candidate.background, candidate.canvas.background) }}
+                  type="button"
+                >
+                  <span>{index + 1}</span>
+                </button>
+                {selected && <div className="page-panel-actions">
+                  <button aria-label="Duplicate page" disabled={busy} onClick={() => void duplicatePage(candidate.id)} type="button"><span className="page-duplicate-icon" /></button>
+                  <button aria-label="Delete page" disabled={busy || project.draftDocument.pages.length === 1} onClick={() => void deletePage(candidate.id)} type="button">×</button>
+                </div>}
+                <div className="page-panel-fields">
+                  <label>
+                    <span>{index + 1}. <em>Page title</em></span>
+                    <input
+                      aria-label={`Page title for page ${index + 1}`}
+                      disabled={busy}
+                      onBlur={(event) => {
+                        if (event.relatedTarget instanceof HTMLInputElement && event.currentTarget.closest(".page-panel-fields")?.contains(event.relatedTarget)) return;
+                        void savePageDetails(candidate.id);
+                      }}
+                      onChange={(event) => changePageDraft(candidate.id, { title: event.currentTarget.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                        if (event.key === "Escape") { discardPageDraft(candidate.id); event.currentTarget.blur(); }
+                      }}
+                      value={draft.title}
+                    />
+                  </label>
+                  <label className="page-panel-url-field">
+                    <span>/</span>
+                    <input
+                      aria-label={`Custom URL for page ${index + 1}`}
+                      disabled={busy}
+                      onBlur={(event) => {
+                        if (event.relatedTarget instanceof HTMLInputElement && event.currentTarget.closest(".page-panel-fields")?.contains(event.relatedTarget)) return;
+                        void savePageDetails(candidate.id);
+                      }}
+                      onChange={(event) => changePageDraft(candidate.id, { slug: event.currentTarget.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                        if (event.key === "Escape") { discardPageDraft(candidate.id); event.currentTarget.blur(); }
+                      }}
+                      value={draft.slug}
+                    />
+                  </label>
+                </div>
+              </article>;
+            })}
           </div>
-          <p>Page creation and reordering are planned next.</p>
+          <footer className="page-panel-footer">
+            <button aria-label="Add page" disabled={busy} onClick={() => void addPage()} type="button">+</button>
+            <p>Drag pages to reorder</p>
+          </footer>
         </aside>
       )}
 
       {editorPanel === "devices" && (
-        <aside aria-label="Devices" className="editor-floating-panel editor-panel-left devices-panel">
+        <aside aria-label="Devices" className="editor-floating-panel editor-panel-left panel-origin-devices devices-panel">
           <header><h2>Devices</h2><span>D</span></header>
           <button aria-label="Desktop" aria-pressed={layout === "desktop"} onClick={() => setLayout("desktop")} type="button"><small>{page.canvas.width}</small><span>▱</span><strong>Primary</strong></button>
           <button aria-label="Mobile" aria-pressed={layout === "mobile"} onClick={() => setLayout("mobile")} type="button"><small>{page.mobileCanvasOverride?.width ?? 390}</small><span>▯</span><strong>Mobile</strong></button>
@@ -740,7 +1094,7 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "layers" && (
-        <aside aria-label="Layers" className="editor-floating-panel editor-panel-left is-dark layers-panel">
+        <aside aria-label="Layers" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers layers-panel">
           <header><h2>Layers</h2><span>•••</span></header>
           <div className="layer-panel-list">
             {[...page.widgets].sort((left, right) => right.geometry.zIndex - left.geometry.zIndex).map((candidate) => (
@@ -763,14 +1117,16 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "background" && (
-        <aside aria-label="Page background" className="editor-floating-panel editor-panel-left is-dark background-panel">
+        <aside aria-label="Page background" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers background-panel">
           <div className="background-picker-body">
             {activeBackgroundTab === "color" && <BackgroundColorPicker
               busy={busy}
               color={persistedBackgroundColor}
+              colorLibrary={project.draftDocument.settings.colorLibrary}
               onCancel={() => previewPageBackground(null)}
               onChange={(color) => savePageBackground(backgroundWithColor(color))}
               onPreview={(color) => previewPageBackground(backgroundWithColor(color))}
+              onSaveColorLibrary={saveProjectColorLibrary}
             />}
 
             {activeBackgroundTab === "image" && (page.background.type === "image"
@@ -827,7 +1183,7 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "widgets" && (
-        <aside aria-label="Widgets" className="editor-floating-panel editor-panel-left is-dark widgets-panel">
+        <aside aria-label="Widgets" className="editor-floating-panel editor-panel-left is-dark panel-origin-widgets widgets-panel">
           <header><h2>Widgets</h2></header>
           <div className="widget-palette">
             <button aria-label="Text" disabled={busy} onClick={() => void createWidget("text")} type="button"><span className="widget-symbol text-symbol">T</span><strong>Text</strong></button>
@@ -843,7 +1199,7 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "settings" && (
-        <aside aria-label="Project settings" className="editor-floating-panel editor-panel-right project-settings-panel">
+        <aside aria-label="Project settings" className="editor-floating-panel editor-panel-right panel-origin-settings project-settings-panel">
           <header><h2>Project settings</h2></header>
           <dl>
             <div><dt>Title</dt><dd>{project.name}</dd></div>
@@ -860,20 +1216,11 @@ export const StudioApp = () => {
         </aside>
       )}
 
-      {editorPanel === "inspector" && (
-        <aside aria-label="Widget properties" className="editor-floating-panel editor-panel-right inspector-panel">
+      {editorPanel === "inspector" && widget?.type !== "text" && (
+        <aside aria-label="Widget properties" className="editor-floating-panel editor-panel-right panel-origin-inspector inspector-panel">
           <header><h2>{widget?.name ?? "Properties"}</h2><span>{layout}</span></header>
           {widget && resolvedWidget ? (
             <section className="property-group">
-              {widget.type === "text" && (
-                <TextInspector
-                  busy={busy}
-                  draftVersion={project.draftVersion}
-                  onSaveText={(text) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text })}
-                  onSaveStyle={saveTextStyle}
-                  widget={widget}
-                />
-              )}
               {widget.type === "shape" && <ShapeInspector busy={busy} onSaveStyle={saveShapeStyle} widget={widget} />}
               {widget.type === "picture" && (
                 <PictureInspector
@@ -905,38 +1252,217 @@ export const StudioApp = () => {
           ) : <p className="no-selection">Select a widget on the canvas or in Layers to edit it.</p>}
         </aside>
       )}
+
+      {surfaceMode === "canvas" && widget?.type === "text" && resolvedWidget && (
+        <TextContextControls
+          activeControl={textControl}
+          busy={busy}
+          draftVersion={project.draftVersion}
+          onControlChange={setTextControl}
+          onSaveGeometry={(patch) => void saveGeometryPatch(page.id, layout, widget.id, patch)}
+          onSaveStyle={saveTextStyle}
+          onSaveText={(text) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text })}
+          flipX={resolvedWidget.geometry.flipX ?? false}
+          flipY={resolvedWidget.geometry.flipY ?? false}
+          rotation={resolvedWidget.geometry.rotation}
+          widget={widget}
+        />
+      )}
+
+      {surfaceMode === "preview" && (
+        <PreviewControls
+          busy={busy}
+          canShare={Boolean(project.publishedRevisionId)}
+          device={previewDevice}
+          onCopyLink={() => void copyPreviewLink()}
+          onDeviceChange={setPreviewDevice}
+          onEdit={exitPreview}
+          onPanelChange={setPreviewPanel}
+          onPublish={() => void publish()}
+          onToggleOption={setPreviewOption}
+          options={previewOptions}
+          panel={previewPanel}
+        />
+      )}
     </main>
   );
 };
 
+const PreviewControls = ({
+  busy,
+  canShare,
+  device,
+  onCopyLink,
+  onDeviceChange,
+  onEdit,
+  onPanelChange,
+  onPublish,
+  onToggleOption,
+  options,
+  panel
+}: {
+  busy: boolean;
+  canShare: boolean;
+  device: PreviewDevice;
+  onCopyLink: () => void;
+  onDeviceChange: (device: PreviewDevice) => void;
+  onEdit: () => void;
+  onPanelChange: (panel: PreviewPanel) => void;
+  onPublish: () => void;
+  onToggleOption: (key: keyof PreviewOptions, value: boolean) => void;
+  options: PreviewOptions;
+  panel: PreviewPanel;
+}) => <>
+  <nav aria-label="Preview controls" className={`preview-controls${options.buttonsOnTop ? " is-on-top" : ""}`}>
+    <button aria-label="Publish preview" className="preview-publish-button" disabled={busy} onClick={onPublish} type="button">Publish</button>
+    <button
+      aria-label="Preview settings"
+      aria-pressed={panel === "settings"}
+      className="preview-round-button"
+      onClick={() => onPanelChange(panel === "settings" ? null : "settings")}
+      type="button"
+    ><PreviewSettingsIcon /></button>
+    <button
+      aria-label="Share and submit"
+      aria-pressed={panel === "share"}
+      className="preview-round-button"
+      onClick={() => onPanelChange(panel === "share" ? null : "share")}
+      type="button"
+    ><PreviewShareIcon /></button>
+    <button aria-label="Edit project" className="preview-round-button" onClick={onEdit} type="button"><PreviewEditIcon /></button>
+  </nav>
+
+  {panel === "settings" && <aside aria-label="Preview settings" className={`preview-floating-panel preview-settings-panel${options.buttonsOnTop ? " is-controls-on-top" : ""}`}>
+    <header><h2>Desktop</h2></header>
+    <button
+      aria-pressed={options.stackPages}
+      className="preview-stack-button"
+      onClick={() => onToggleOption("stackPages", !options.stackPages)}
+      type="button"
+    >Stack all pages vertically</button>
+    <button
+      aria-label="Navigation arrows"
+      aria-pressed={options.navigationArrows}
+      className="preview-navigation-button"
+      onClick={() => onToggleOption("navigationArrows", !options.navigationArrows)}
+      type="button"
+    ><span>Navigation<br />arrows</span></button>
+    <div className="preview-toggle-list">
+      <PreviewToggle checked={options.projectMenu} label="Project menu" onChange={(checked) => onToggleOption("projectMenu", checked)} />
+      <PreviewToggle checked={options.shareButton} label="Share button" onChange={(checked) => onToggleOption("shareButton", checked)} />
+      <PreviewToggle checked={options.pageCounter} label="Page counter" onChange={(checked) => onToggleOption("pageCounter", checked)} />
+      <PreviewToggle checked={options.buttonsOnTop} label="Buttons on top" onChange={(checked) => onToggleOption("buttonsOnTop", checked)} />
+      <PreviewToggle checked={options.readymagBranding} label="SteadyMag branding" onChange={(checked) => onToggleOption("readymagBranding", checked)} variant="brand" />
+      <span aria-hidden="true" className="preview-settings-divider" />
+      <PreviewToggle checked={options.customCursor} label="Use custom cursor" onChange={(checked) => onToggleOption("customCursor", checked)} />
+      <PreviewToggle checked={options.progressiveImages} label="Progressive images" onChange={(checked) => onToggleOption("progressiveImages", checked)} />
+    </div>
+    <footer aria-label="Preview device" className="preview-device-tabs">
+      <button aria-pressed={device === "desktop"} onClick={() => onDeviceChange("desktop")} type="button">Desktop</button>
+      <button aria-pressed={device === "tablet"} onClick={() => onDeviceChange("tablet")} type="button">Tablet</button>
+      <button aria-pressed={device === "mobile"} onClick={() => onDeviceChange("mobile")} type="button">Mobile</button>
+    </footer>
+  </aside>}
+
+  {panel === "share" && <aside aria-label="Share and submit" className={`preview-floating-panel preview-share-panel${options.buttonsOnTop ? " is-controls-on-top" : ""}`}>
+    <header><h2>Share &amp; Submit</h2></header>
+    <p>To share your project or submit to Examples, it has to be published.</p>
+    <button disabled={!canShare} onClick={onCopyLink} type="button">Copy Link</button>
+    <button disabled type="button">Examples</button>
+    <div aria-hidden="true" className="preview-share-divider" />
+    <h2>Export</h2>
+  </aside>}
+</>;
+
+const PreviewToggle = ({
+  checked,
+  label,
+  onChange,
+  variant
+}: {
+  checked: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+  variant?: "brand";
+}) => <div className={`preview-toggle${variant ? ` is-${variant}` : ""}`}>
+  <span>{label}</span>
+  <button aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} role="switch" type="button"><i /></button>
+</div>;
+
 const BackgroundColorPicker = ({
   busy,
   color,
+  colorLibrary: persistedColorLibrary,
   onCancel,
   onChange,
-  onPreview
+  onPreview,
+  onSaveColorLibrary
 }: {
   busy: boolean;
   color: string;
+  colorLibrary: ProjectColorLibrary;
   onCancel: () => void;
   onChange: (color: string) => void;
   onPreview: (color: string) => void;
+  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
 }) => {
   const dragModeRef = useRef<"surface" | "hue" | null>(null);
+  const hexEditingRef = useRef(false);
+  const draggedColorSlotRef = useRef<number | null>(null);
   const pickerRef = useRef(colorPickerPosition(color));
   const [picker, setPicker] = useState(pickerRef.current);
+  const [hexValue, setHexValue] = useState(hexValueForColor(color));
+  const [colorLibrary, setColorLibrary] = useState<ProjectColorLibrary>(() => [...persistedColorLibrary]);
+  const [isColorLibraryOpen, setColorLibraryOpen] = useState(false);
+  const [selectedColorSlot, setSelectedColorSlot] = useState<number | null>(null);
 
   useEffect(() => {
     if (dragModeRef.current) return;
     const next = colorPickerPosition(color);
     pickerRef.current = next;
     setPicker(next);
+    if (!hexEditingRef.current) setHexValue(hexValueForColor(color));
   }, [color]);
+
+  useEffect(() => {
+    setColorLibrary([...persistedColorLibrary]);
+  }, [persistedColorLibrary]);
+
+  const persistColorLibrary = (next: ProjectColorLibrary): void => {
+    setColorLibrary([...next]);
+    onSaveColorLibrary(next);
+  };
 
   const setPickerValue = (next: { hue: number; saturation: number; value: number }): void => {
     pickerRef.current = next;
     setPicker(next);
-    onPreview(colorFromHsv(next));
+    const nextColor = colorFromHsv(next);
+    if (!hexEditingRef.current) setHexValue(hexValueForColor(nextColor));
+    onPreview(nextColor);
+  };
+
+  const resetHexInput = (): void => {
+    const next = colorPickerPosition(color);
+    pickerRef.current = next;
+    setPicker(next);
+    setHexValue(hexValueForColor(color));
+    onCancel();
+  };
+
+  const finishHexEdit = (): void => {
+    if (!hexEditingRef.current) return;
+    hexEditingRef.current = false;
+    const nextColor = colorFromHexInput(hexValue);
+    if (!nextColor) {
+      resetHexInput();
+      return;
+    }
+
+    const next = colorPickerPosition(nextColor);
+    pickerRef.current = next;
+    setPicker(next);
+    setHexValue(hexValueForColor(nextColor));
+    if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
   };
 
   const updateSurface = (event: ReactPointerEvent<HTMLButtonElement>): void => {
@@ -984,6 +1510,85 @@ const BackgroundColorPicker = ({
     onCancel();
   };
 
+  const savePickerColor = (): void => {
+    const nextColor = colorFromHsv(pickerRef.current).toLowerCase();
+    const existingSlot = colorLibrary.findIndex((candidate) => candidate === nextColor);
+    if (existingSlot >= 0) {
+      setColorLibraryOpen(true);
+      return;
+    }
+    const emptySlot = [...projectColorLibrarySmallSlots, ...projectColorLibraryLargeSlots]
+      .find((slot) => colorLibrary[slot] === null);
+    if (emptySlot === undefined) return;
+    const nextLibrary = [...colorLibrary];
+    nextLibrary[emptySlot] = nextColor;
+    persistColorLibrary(nextLibrary);
+    setColorLibraryOpen(true);
+  };
+
+  const applyLibraryColor = (slot: number): void => {
+    const nextColor = colorLibrary[slot];
+    if (!nextColor) return;
+    const next = colorPickerPosition(nextColor);
+    pickerRef.current = next;
+    setPicker(next);
+    setHexValue(hexValueForColor(nextColor));
+    setSelectedColorSlot(slot);
+    onPreview(nextColor);
+    if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
+  };
+
+  const removeSelectedLibraryColor = (): void => {
+    if (selectedColorSlot === null || colorLibrary[selectedColorSlot] === null) return;
+    const nextLibrary = [...colorLibrary];
+    nextLibrary[selectedColorSlot] = null;
+    persistColorLibrary(nextLibrary);
+    setSelectedColorSlot(null);
+    if (nextLibrary.every((candidate) => candidate === null)) setColorLibraryOpen(false);
+  };
+
+  const beginColorLibraryDrag = (slot: number, event: ReactDragEvent<HTMLButtonElement>): void => {
+    if (busy || colorLibrary[slot] === null) return;
+    draggedColorSlotRef.current = slot;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", String(slot));
+  };
+
+  const finishColorLibraryDrop = (slot: number, event: ReactDragEvent<HTMLElement>): void => {
+    event.preventDefault();
+    const sourceSlot = draggedColorSlotRef.current;
+    draggedColorSlotRef.current = null;
+    if (busy || sourceSlot === null || sourceSlot === slot || colorLibrary[sourceSlot] === null) return;
+    const nextLibrary = [...colorLibrary];
+    [nextLibrary[sourceSlot], nextLibrary[slot]] = [nextLibrary[slot]!, nextLibrary[sourceSlot]!];
+    persistColorLibrary(nextLibrary);
+    setSelectedColorSlot((current) => current === sourceSlot ? slot : current === slot ? sourceSlot : current);
+  };
+
+  const colorLibrarySlot = (slot: number, size: "large" | "small") => {
+    const savedColor = colorLibrary[slot];
+    if (!savedColor) return <span
+      aria-hidden="true"
+      className={`background-color-library-slot is-${size}`}
+      key={slot}
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => finishColorLibraryDrop(slot, event)}
+    />;
+    return <button
+      aria-label={`Apply saved color ${savedColor.toUpperCase()}`}
+      className={`background-color-library-slot is-${size}${selectedColorSlot === slot ? " is-selected" : ""}`}
+      draggable={!busy}
+      key={slot}
+      onClick={() => applyLibraryColor(slot)}
+      onDragEnd={() => { draggedColorSlotRef.current = null; }}
+      onDragOver={(event) => event.preventDefault()}
+      onDragStart={(event) => beginColorLibraryDrag(slot, event)}
+      onDrop={(event) => finishColorLibraryDrop(slot, event)}
+      style={{ "--library-color": savedColor } as CSSProperties}
+      type="button"
+    />;
+  };
+
   const pickerColor = colorFromHsv(picker);
   const pickerStyle = {
     "--background-color": pickerColor,
@@ -993,7 +1598,19 @@ const BackgroundColorPicker = ({
     "--background-color-y": `${100 - picker.value}%`
   } as CSSProperties;
 
+  const hasSavedColors = colorLibrary.some((candidate) => candidate !== null);
+  const hasSelectedLibraryColor = selectedColorSlot !== null && colorLibrary[selectedColorSlot] !== null;
+
   return <section className="background-color-picker" style={pickerStyle}>
+    {isColorLibraryOpen && hasSavedColors && <section aria-label="Project color library" className="background-color-library">
+      <div className="background-color-library-large-slots">
+        {projectColorLibraryLargeSlots.map((slot) => colorLibrarySlot(slot, "large"))}
+      </div>
+      <div className="background-color-library-small-slots">
+        {projectColorLibrarySmallSlots.map((slot) => colorLibrarySlot(slot, "small"))}
+      </div>
+      <div className="background-color-library-scope"><strong>Project</strong><span>Global</span></div>
+    </section>}
     <button
       aria-label="Choose page color"
       className="background-color-surface"
@@ -1005,9 +1622,57 @@ const BackgroundColorPicker = ({
       type="button"
     />
     <div className="background-color-meta">
-      <span aria-hidden="true" className="background-color-swatch" />
-      <span aria-label="Page color value" className="background-color-hex">{pickerColor.slice(1).toUpperCase()}</span>
-      <span aria-hidden="true" className="background-color-add">+</span>
+      {hasSavedColors ? <button
+        aria-expanded={isColorLibraryOpen}
+        aria-label="Open project color library"
+        className="background-color-library-toggle"
+        disabled={busy}
+        onClick={() => setColorLibraryOpen((current) => !current)}
+        type="button"
+      ><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></button>
+        : <span aria-hidden="true" className="background-color-swatch" />}
+      <input
+        aria-label="Page color value"
+        autoCapitalize="characters"
+        className="background-color-hex"
+        disabled={busy}
+        inputMode="text"
+        maxLength={7}
+        onBlur={finishHexEdit}
+        onChange={(event) => {
+          const nextValue = event.currentTarget.value.replace(/\s/g, "").toUpperCase();
+          setHexValue(nextValue);
+          const nextColor = colorFromHexInput(nextValue);
+          if (!nextColor) return;
+          const nextPicker = colorPickerPosition(nextColor);
+          pickerRef.current = nextPicker;
+          setPicker(nextPicker);
+          onPreview(nextColor);
+        }}
+        onFocus={(event) => {
+          hexEditingRef.current = true;
+          event.currentTarget.select();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            finishHexEdit();
+            event.currentTarget.blur();
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            hexEditingRef.current = false;
+            resetHexInput();
+            event.currentTarget.blur();
+          }
+        }}
+        pattern="#[0-9A-Fa-f]{6}|[0-9A-Fa-f]{6}"
+        spellCheck={false}
+        type="text"
+        value={hexValue}
+      />
+      {hasSelectedLibraryColor ? <button aria-label="Remove selected project color" className="background-color-delete" disabled={busy} onClick={removeSelectedLibraryColor} type="button" />
+        : <button aria-label="Save color to project library" className="background-color-add" disabled={busy || colorLibrary.every((candidate) => candidate !== null) && !colorLibrary.includes(pickerColor.toLowerCase())} onClick={savePickerColor} type="button">+</button>}
     </div>
     <button
       aria-label="Choose page hue"
@@ -1195,22 +1860,125 @@ const GuidesPanel = ({
   onGuidesChange: (patch: Partial<PageGuides>) => void;
   onLayoutChange: (patch: { width?: number; minHeight?: number }) => void;
   width: number;
-}) => <aside aria-label="Guides" className="editor-floating-panel editor-panel-right guides-panel">
-  <header><h2>Guides</h2><span>{layout}</span></header>
-  <label className="guide-width-field">Width centered<input defaultValue={width} disabled={busy} key={`${layout}-${draftVersion}-width`} min={240} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, width, (value) => onLayoutChange({ width: value }))} type="number" /></label>
-  <div className="guide-toggle-grid">
-    <button aria-pressed={guides.showVertical} disabled={busy} onClick={() => onGuidesChange({ showVertical: !guides.showVertical })} type="button"><strong>Vertical</strong><span>Columns</span></button>
-    <button aria-pressed={guides.showHorizontal} disabled={busy} onClick={() => onGuidesChange({ showHorizontal: !guides.showHorizontal })} type="button"><strong>Horizontal</strong><span>Rows</span></button>
-  </div>
-  <div className="style-grid">
-    <label>Columns<input defaultValue={guides.columns} disabled={busy} key={`columns-${draftVersion}`} max={24} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, guides.columns, (value) => onGuidesChange({ columns: Math.round(value) }))} type="number" /></label>
-    <label>Gutter<input defaultValue={guides.gutter} disabled={busy} key={`gutter-${draftVersion}`} max={200} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, guides.gutter, (value) => onGuidesChange({ gutter: value }))} type="number" /></label>
-    <label>Margin<input defaultValue={guides.margin} disabled={busy} key={`margin-${draftVersion}`} max={1000} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, guides.margin, (value) => onGuidesChange({ margin: value }))} type="number" /></label>
-    <label>Row step<input defaultValue={guides.horizontalStep} disabled={busy} key={`step-${draftVersion}`} max={500} min={4} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, guides.horizontalStep, (value) => onGuidesChange({ horizontalStep: value }))} type="number" /></label>
-  </div>
-</aside>;
+}) => {
+  const [tab, setTab] = useState<"guides" | "grid">("guides");
+  const guidesVisible = guides.showVertical || guides.showHorizontal;
 
-const TextInspector = ({
+  const saveGuideNumber = (
+    rawValue: string,
+    fallback: number,
+    patch: (value: number) => Partial<PageGuides>,
+    minimum: number,
+    maximum: number,
+    integer = false
+  ): void => saveFiniteStyle(rawValue, fallback, (value) => {
+    const bounded = Math.min(maximum, Math.max(minimum, integer ? Math.round(value) : value));
+    onGuidesChange(patch(bounded));
+  });
+
+  return <aside aria-label="Guides" className="editor-floating-panel editor-panel-right panel-origin-guides guides-panel">
+    <header className="guides-panel-header">
+      <div aria-label="Guides and grid tabs" className="guides-panel-tabs" role="tablist">
+        <button aria-selected={tab === "guides"} onClick={() => setTab("guides")} role="tab" type="button">Guides</button>
+        <button aria-selected={tab === "grid"} onClick={() => setTab("grid")} role="tab" type="button">Grid</button>
+      </div>
+      <span aria-hidden="true" className="guides-panel-menu">• <i /> <i /></span>
+    </header>
+
+    <section className="guides-scale-section">
+      <label className="guide-scale-toggle">
+        <span>Scale layout</span>
+        <input aria-label="Scale layout" checked={guides.scaleLayout} disabled={busy} onChange={(event) => onGuidesChange({ scaleLayout: event.currentTarget.checked })} type="checkbox" />
+        <i aria-hidden="true" />
+      </label>
+      <label className={`guide-line-field${guides.scaleLayout ? "" : " is-disabled"}`}>
+        <span>Limit scale at</span>
+        <input aria-label="Limit scale at" defaultValue={guides.scaleLimit} disabled={busy || !guides.scaleLayout} key={`scale-limit-${draftVersion}`} max={20_000} min={240} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.scaleLimit, (scaleLimit) => ({ scaleLimit }), 240, 20_000)} type="number" />
+      </label>
+      <label className="guide-line-field guide-width-centered-field">
+        <span>Width centered</span>
+        <input aria-label="Width centered" defaultValue={width} disabled={busy} key={`${layout}-${draftVersion}-width`} min={240} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, width, (value) => onLayoutChange({ width: Math.max(240, value) }))} type="number" />
+      </label>
+    </section>
+
+    {tab === "guides" ? <section aria-label="Guide settings" className="guide-settings guide-settings-guides">
+      <label className="guide-primary-number">
+        <span aria-hidden="true" className="guide-columns-mark" />
+        <input aria-label="Guide columns" defaultValue={guides.columns} disabled={busy} key={`columns-${draftVersion}`} max={24} min={1} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.columns, (columns) => ({ columns }), 1, 24, true)} type="number" />
+      </label>
+      <div className="guide-secondary-numbers">
+        <label><span>Gutter</span><i aria-hidden="true" className="guide-gutter-mark" /><input aria-label="Guide gutter" defaultValue={guides.gutter} disabled={busy} key={`gutter-${draftVersion}`} max={200} min={0} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gutter, (gutter) => ({ gutter }), 0, 200)} type="number" /></label>
+        <label><span>Margin</span><i aria-hidden="true" className="guide-margin-mark" /><input aria-label="Guide margin" defaultValue={guides.margin} disabled={busy} key={`margin-${draftVersion}`} max={1000} min={0} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.margin, (margin) => ({ margin }), 0, 1_000)} type="number" /></label>
+        <label><span>Row step</span><i aria-hidden="true" className="guide-row-mark" /><input aria-label="Horizontal guide row step" defaultValue={guides.horizontalStep} disabled={busy} key={`step-${draftVersion}`} max={500} min={4} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.horizontalStep, (horizontalStep) => ({ horizontalStep }), 4, 500)} type="number" /></label>
+      </div>
+      <div className="guide-axis-toggles">
+        <button aria-pressed={guides.showVertical} disabled={busy} onClick={() => onGuidesChange({ showVertical: !guides.showVertical })} type="button">Vertical</button>
+        <button aria-pressed={guides.showHorizontal} disabled={busy} onClick={() => onGuidesChange({ showHorizontal: !guides.showHorizontal })} type="button">Horizontal</button>
+      </div>
+    </section> : <section aria-label="Grid settings" className="guide-settings guide-settings-grid">
+      <label className="guide-grid-number">
+        <span aria-hidden="true" className="guide-grid-columns-mark" />
+        <input aria-label="Grid columns" defaultValue={guides.gridColumns} disabled={busy} key={`grid-columns-${draftVersion}`} max={96} min={1} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gridColumns, (gridColumns) => ({ gridColumns }), 1, 96, true)} type="number" />
+      </label>
+      <label className="guide-grid-number">
+        <span aria-hidden="true" className="guide-grid-rows-mark" />
+        <input aria-label="Grid row size" defaultValue={guides.gridRowSize} disabled={busy} key={`grid-size-${draftVersion}`} max={1_000} min={4} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gridRowSize, (gridRowSize) => ({ gridRowSize }), 4, 1_000)} type="number" />
+      </label>
+    </section>}
+
+    <nav aria-label="Guide display controls" className="guide-shortcut-grid">
+      <button aria-pressed={guidesVisible} disabled={busy} onClick={() => onGuidesChange({ showVertical: !guidesVisible, showHorizontal: !guidesVisible })} type="button"><strong>Guides</strong><kbd>H</kbd></button>
+      <button aria-pressed={guides.showGrid} disabled={busy} onClick={() => onGuidesChange({ showGrid: !guides.showGrid })} type="button"><strong>Grid</strong><kbd>G</kbd></button>
+      <button aria-pressed={guides.snap} disabled={busy} onClick={() => onGuidesChange({ snap: !guides.snap })} type="button"><strong>Snap</strong><kbd>S</kbd></button>
+      <button aria-pressed={guides.showSizes} disabled={busy} onClick={() => onGuidesChange({ showSizes: !guides.showSizes })} type="button"><strong>Sizes</strong><kbd>X</kbd></button>
+    </nav>
+  </aside>;
+};
+
+const TextContextControls = ({
+  activeControl,
+  busy,
+  draftVersion,
+  onControlChange,
+  onSaveGeometry,
+  onSaveStyle,
+  onSaveText,
+  flipX,
+  flipY,
+  rotation,
+  widget
+}: {
+  activeControl: TextControl;
+  busy: boolean;
+  draftVersion: number;
+  onControlChange: (control: TextControl) => void;
+  onSaveGeometry: (patch: GeometryPatch) => void;
+  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
+  onSaveText: (text: string) => void;
+  flipX: boolean;
+  flipY: boolean;
+  rotation: number;
+  widget: TextWidget;
+}) => {
+  const toggle = (control: Exclude<TextControl, null>): void => onControlChange(activeControl === control ? null : control);
+
+  return <aside aria-label="Text controls" className="text-context-controls">
+    {activeControl === "edit" && <TextEditPopover busy={busy} draftVersion={draftVersion} onSaveStyle={onSaveStyle} onSaveText={onSaveText} widget={widget} />}
+    {activeControl === "align" && <TextAlignPopover busy={busy} onSaveStyle={onSaveStyle} widget={widget} />}
+    {activeControl === "rotate" && <TextRotatePopover busy={busy} flipX={flipX} flipY={flipY} onSaveGeometry={onSaveGeometry} rotation={rotation} />}
+    <nav aria-label="Text control actions" className="text-context-rail">
+      <button aria-label="Edit" aria-pressed={activeControl === "edit"} disabled={busy} onClick={() => toggle("edit")} type="button"><TextEditIcon /></button>
+      <button aria-label="Align" aria-pressed={activeControl === "align"} disabled={busy} onClick={() => toggle("align")} type="button"><TextAlignIcon /></button>
+      <button aria-label="Rotate" aria-pressed={activeControl === "rotate"} disabled={busy} onClick={() => toggle("rotate")} type="button"><TextRotateIcon /></button>
+    </nav>
+  </aside>;
+};
+
+const TextEditIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18 10.6 6h2.8L17 18M9 13.3h6" /></svg>;
+const TextAlignIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 11h14M5 15h14M5 19h14" /></svg>;
+const TextRotateIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18.4 9A7.2 7.2 0 1 0 19 15" /><path d="m18.4 4.8.1 4.4-4.4.1" /></svg>;
+
+const TextEditPopover = ({
   busy,
   draftVersion,
   onSaveText,
@@ -1226,20 +1994,53 @@ const TextInspector = ({
   const selectedFont = getFont(widget.style.fontId);
   const currentWeight = typeof widget.style.fontWeight === "number" ? widget.style.fontWeight : 400;
   const fontWeights = selectedFont?.weights ?? [currentWeight];
+  const [editingContent, setEditingContent] = useState(false);
 
-  return <>
-    <label>
-      Text content
-      <textarea
-        defaultValue={widget.content.text}
+  useEffect(() => setEditingContent(false), [widget.id]);
+
+  return <section aria-label="Text edit controls" className="text-control-popover text-edit-popover">
+    <button className="text-control-select" disabled type="button">No style <span>⌄</span></button>
+    <label className="text-control-select">
+      <span className="editor-visually-hidden">Font family</span>
+      <select
+        aria-label="Font family"
         disabled={busy}
-        key={`${widget.id}-${draftVersion}`}
-        onBlur={(event) => {
-          if (event.currentTarget.value !== widget.content.text) onSaveText(event.currentTarget.value);
+        onChange={(event) => {
+          const font = getFont(event.target.value);
+          if (!font) return;
+          const nextWeight = font.weights.some((weight) => weight === currentWeight) ? currentWeight : font.weights[0]!;
+          onSaveStyle({ fontId: font.id, fontWeight: nextWeight });
         }}
-      />
+        value={widget.style.fontId ?? ""}
+      >
+        <option disabled value="">Legacy fallback</option>
+        {fontCatalog.map((font) => <option key={font.id} value={font.id}>{font.family}</option>)}
+      </select>
     </label>
-    <div className="style-grid">
+    <label className="text-control-weight">
+      <span>Weight</span>
+      <select aria-label="Font weight" disabled={busy || !selectedFont} onChange={(event) => onSaveStyle({ fontWeight: Number(event.target.value) })} value={currentWeight}>
+        {fontWeights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+      </select>
+    </label>
+    <nav aria-label="Text edit modes" className="text-edit-mode-tabs">
+      <button aria-label="Edit text content" aria-pressed={editingContent} disabled={busy} onClick={() => setEditingContent((current) => !current)} type="button">aA</button>
+      <button aria-label="Typography" aria-pressed={!editingContent} disabled type="button">∞</button>
+      <button aria-label="Text colour" disabled={busy} onClick={() => document.querySelector<HTMLInputElement>(".text-edit-color")?.click()} type="button">☰</button>
+      <input aria-label="Text color" className="text-edit-color" disabled={busy} onChange={(event) => onSaveStyle({ color: event.target.value })} type="color" value={widget.style.color} />
+    </nav>
+    {editingContent ? <div className="text-content-editor">
+      <label>
+        Text content
+        <textarea
+          defaultValue={widget.content.text}
+          disabled={busy}
+          key={`${widget.id}-${draftVersion}`}
+          onBlur={(event) => {
+            if (event.currentTarget.value !== widget.content.text) onSaveText(event.currentTarget.value);
+          }}
+        />
+      </label>
       <label>
         Semantic tag
         <select disabled={busy} onChange={(event) => onSaveStyle({ tag: event.target.value as TextWidget["content"]["tag"] })} value={widget.content.tag}>
@@ -1248,60 +2049,180 @@ const TextInspector = ({
           <option value="p">Paragraph</option>
         </select>
       </label>
+    </div> : <div className="text-edit-metrics">
       <label>
-        Font family
-        <select
-          disabled={busy}
-          onChange={(event) => {
-            const font = getFont(event.target.value);
-            if (!font) return;
-            const nextWeight = font.weights.some((weight) => weight === currentWeight) ? currentWeight : font.weights[0]!;
-            onSaveStyle({ fontId: font.id, fontWeight: nextWeight });
-          }}
-          value={widget.style.fontId ?? ""}
-        >
-          <option disabled value="">Legacy fallback</option>
-          {fontCatalog.map((font) => <option key={font.id} value={font.id}>{font.family}</option>)}
-        </select>
+        <span className="editor-visually-hidden">Font size</span>
+        <input defaultValue={widget.style.fontSize} disabled={busy} key={`${widget.id}-font-size-${draftVersion}`} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.fontSize, (value) => onSaveStyle({ fontSize: value }))} type="number" />
       </label>
       <label>
-        Font weight
-        <select
-          disabled={busy || !selectedFont}
-          onChange={(event) => onSaveStyle({ fontWeight: Number(event.target.value) })}
-          value={currentWeight}
-        >
-          {fontWeights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}
-        </select>
-      </label>
-      <label>
-        Text color
-        <input disabled={busy} onChange={(event) => onSaveStyle({ color: event.target.value })} type="color" value={widget.style.color} />
-      </label>
-      <label>
-        Font size
-        <input defaultValue={widget.style.fontSize} disabled={busy} key={`${widget.id}-font-size-${draftVersion}`} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.fontSize, (value) => onSaveStyle({ fontSize: value }))} step="any" type="number" />
-      </label>
-      <label>
-        Line height
+        <span className="editor-visually-hidden">Line height</span>
         <input defaultValue={widget.style.lineHeight} disabled={busy} key={`${widget.id}-line-height-${draftVersion}`} min={0.5} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.lineHeight, (value) => onSaveStyle({ lineHeight: value }))} step="any" type="number" />
       </label>
-      <label>
-        Letter spacing
-        <input defaultValue={widget.style.letterSpacing} disabled={busy} key={`${widget.id}-letter-spacing-${draftVersion}`} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.letterSpacing, (value) => onSaveStyle({ letterSpacing: value }))} step="any" type="number" />
+      <label className="text-letter-spacing">
+        <span>a</span>
+        <input aria-label="Letter spacing" defaultValue={widget.style.letterSpacing} disabled={busy} key={`${widget.id}-letter-spacing-${draftVersion}`} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.letterSpacing, (value) => onSaveStyle({ letterSpacing: value }))} step="any" type="number" />
+        <span>b</span>
       </label>
-      <label>
-        Text align
-        <select disabled={busy} onChange={(event) => onSaveStyle({ textAlign: event.target.value as NonNullable<TextWidget["style"]["textAlign"]> })} value={widget.style.textAlign ?? "left"}>
-          <option value="left">Left</option>
-          <option value="center">Center</option>
-          <option value="right">Right</option>
-          <option value="justify">Justify</option>
-        </select>
-      </label>
-    </div>
-  </>;
+    </div>}
+  </section>;
 };
+
+const TextAlignPopover = ({ busy, onSaveStyle, widget }: {
+  busy: boolean;
+  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
+  widget: TextWidget;
+}) => {
+  const fixedHeight = widget.style.sizing === "fixed";
+  const verticalAlign = widget.style.verticalAlign ?? "top";
+
+  return <section aria-label="Text alignment controls" className="text-control-popover text-align-popover">
+    <h2>Align</h2>
+    <nav aria-label="Text alignment">
+      {(["left", "center", "right", "justify"] as const).map((alignment) => (
+        <button aria-label={`Align ${alignment}`} aria-pressed={(widget.style.textAlign ?? "left") === alignment} disabled={busy} key={alignment} onClick={() => onSaveStyle({ textAlign: alignment })} type="button"><TextAlignmentMark alignment={alignment} /></button>
+      ))}
+    </nav>
+    <div className="text-control-divider" />
+    <h3>Resizing</h3>
+    <nav aria-label="Text resizing" className="text-resizing-options">
+      <button aria-label="Automatic text height" aria-pressed={!fixedHeight} disabled={busy} onClick={() => onSaveStyle({ sizing: "auto" })} type="button"><TextAutoHeightIcon /></button>
+      <button aria-label="Fixed text height" aria-pressed={fixedHeight} disabled={busy} onClick={() => onSaveStyle({ sizing: "fixed" })} type="button"><TextFixedHeightIcon /></button>
+      {fixedHeight && <span aria-label="Fixed text vertical alignment" className="text-vertical-align-options">
+        <button aria-label="Stick text to top" aria-pressed={verticalAlign === "top"} disabled={busy} onClick={() => onSaveStyle({ verticalAlign: "top" })} type="button"><TextVerticalAlignIcon edge="top" /></button>
+        <button aria-label="Stick text to bottom" aria-pressed={verticalAlign === "bottom"} disabled={busy} onClick={() => onSaveStyle({ verticalAlign: "bottom" })} type="button"><TextVerticalAlignIcon edge="bottom" /></button>
+      </span>}
+    </nav>
+  </section>;
+};
+
+const TextAlignmentMark = ({ alignment }: { alignment: NonNullable<TextWidget["style"]["textAlign"]> }) => <svg aria-hidden="true" viewBox="0 0 24 24"><path d={alignment === "left" ? "M4 6h16M4 10h11M4 14h16M4 18h9" : alignment === "center" ? "M4 6h16M7 10h10M4 14h16M6 18h12" : alignment === "right" ? "M4 6h16M9 10h11M4 14h16M11 18h9" : "M4 6h16M4 10h16M4 14h16M4 18h16"} /></svg>;
+const TextAutoHeightIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h16" /></svg>;
+const TextFixedHeightIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><rect height="11" rx=".5" width="12" x="6" y="6.5" /></svg>;
+const TextVerticalAlignIcon = ({ edge }: { edge: "top" | "bottom" }) => <svg aria-hidden="true" viewBox="0 0 18 18"><path d={edge === "top" ? "M9 14V4m0 0-3 3m3-3 3 3" : "M9 4v10m0 0-3-3m3 3 3-3"} /></svg>;
+
+const TextRotatePopover = ({
+  busy,
+  flipX,
+  flipY,
+  onSaveGeometry,
+  rotation
+}: {
+  busy: boolean;
+  flipX: boolean;
+  flipY: boolean;
+  onSaveGeometry: (patch: GeometryPatch) => void;
+  rotation: number;
+}) => {
+  const [value, setValue] = useState(String(Math.round(rotation)));
+  const inputRef = useRef<HTMLInputElement>(null);
+  const interactionRef = useRef<{ pointerId: number; startY: number; startRotation: number; dragging: boolean } | null>(null);
+  const editingRef = useRef(false);
+  const valueRef = useRef(value);
+
+  const setRotationValue = (nextValue: string): void => {
+    valueRef.current = nextValue;
+    setValue(nextValue);
+  };
+
+  useEffect(() => {
+    if (!editingRef.current && !interactionRef.current?.dragging) setRotationValue(String(Math.round(rotation)));
+  }, [rotation]);
+
+  const commit = (): void => {
+    const nextRotation = Number(valueRef.current);
+    if (!Number.isFinite(nextRotation)) {
+      setRotationValue(String(Math.round(rotation)));
+      return;
+    }
+    if (nextRotation !== rotation) onSaveGeometry({ rotation: nextRotation });
+  };
+  const applyRotation = (rawValue: string): void => {
+    setRotationValue(rawValue);
+    const nextRotation = Number(rawValue);
+    if (Number.isFinite(nextRotation) && nextRotation !== rotation) onSaveGeometry({ rotation: nextRotation });
+  };
+  const quarterTurn = (degrees: number): void => {
+    const nextRotation = rotation + degrees;
+    setRotationValue(String(nextRotation));
+    onSaveGeometry({ rotation: nextRotation });
+  };
+  const visualRotation = value.trim().length > 0 ? value : "0";
+  const digitWidth = [...visualRotation].reduce((total, character) => total + (character === "-" ? 13 : character === "." ? 10 : 22), 0);
+  const inputWidth = Math.max(34, digitWidth + 10);
+  const degreeOffset = Math.round(digitWidth / 2 + 2);
+
+  return <section aria-label="Text rotation controls" className="text-control-popover text-rotate-popover">
+    <h2>Rotate</h2>
+    <label className="text-rotation-value" style={{ "--rotation-degree-offset": `${degreeOffset}px`, "--rotation-input-width": `${inputWidth}px` } as CSSProperties}>
+      <span className="editor-visually-hidden">Rotation degrees</span>
+      <input
+        aria-label="Rotation degrees"
+        inputMode="decimal"
+        onBlur={() => {
+          editingRef.current = false;
+          commit();
+        }}
+        onChange={(event) => applyRotation(event.currentTarget.value)}
+        onFocus={() => {
+          editingRef.current = true;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") {
+            setRotationValue(String(Math.round(rotation)));
+            event.currentTarget.blur();
+          }
+        }}
+        onPointerDown={(event) => {
+          interactionRef.current = { pointerId: event.pointerId, startY: event.clientY, startRotation: Number(valueRef.current) || rotation, dragging: false };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const interaction = interactionRef.current;
+          if (!interaction || interaction.pointerId !== event.pointerId) return;
+          const delta = interaction.startY - event.clientY;
+          if (!interaction.dragging && Math.abs(delta) < 3) return;
+          interaction.dragging = true;
+          event.preventDefault();
+          applyRotation(String(Math.round(interaction.startRotation + delta)));
+        }}
+        onPointerUp={(event) => {
+          const interaction = interactionRef.current;
+          if (!interaction || interaction.pointerId !== event.pointerId) return;
+          interactionRef.current = null;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          if (interaction.dragging) {
+            event.preventDefault();
+            inputRef.current?.blur();
+          }
+        }}
+        onPointerCancel={(event) => {
+          if (interactionRef.current?.pointerId !== event.pointerId) return;
+          interactionRef.current = null;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        ref={inputRef}
+        type="text"
+        value={value}
+      />
+      <span aria-hidden="true">°</span>
+    </label>
+    <nav aria-label="Rotation actions" className="text-rotate-actions">
+      <button aria-label="Rotate counterclockwise 90 degrees" disabled={busy} onClick={() => quarterTurn(-90)} type="button"><QuarterTurnIcon direction="counterclockwise" /></button>
+      <button aria-label="Flip horizontal" aria-pressed={flipX} disabled={busy} onClick={() => onSaveGeometry({ flipX: !flipX })} type="button"><FlipHorizontalIcon /></button>
+      <button aria-label="Flip vertical" aria-pressed={flipY} disabled={busy} onClick={() => onSaveGeometry({ flipY: !flipY })} type="button"><FlipVerticalIcon /></button>
+      <button aria-label="Rotate clockwise 90 degrees" disabled={busy} onClick={() => quarterTurn(90)} type="button"><QuarterTurnIcon direction="clockwise" /></button>
+    </nav>
+  </section>;
+};
+
+const QuarterTurnIcon = ({ direction }: { direction: "clockwise" | "counterclockwise" }) => <svg aria-hidden="true" viewBox="0 0 28 28">
+  <path d={direction === "clockwise" ? "M8 11a8 8 0 0 1 12 1m0 0-4-1m4 1-1-4" : "M20 11a8 8 0 0 0-12 1m0 0 4-1m-4 1 1-4"} />
+  <rect fill="currentColor" height="10" rx="1" stroke="none" width="12" x="8" y="16" />
+</svg>;
+
+const FlipHorizontalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M14 7v14" /><path d="m5 22 8-14v14Z" fill="currentColor" stroke="none" /><path d="m23 22-8-14v14Z" fill="#bbb" stroke="none" /></svg>;
+const FlipVerticalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M7 14h14" /><path d="m22 5-14 8h14Z" fill="#bbb" stroke="none" /><path d="m22 23-14-8h14Z" fill="currentColor" stroke="none" /></svg>;
 
 const ShapeInspector = ({
   busy,
@@ -1401,6 +2322,39 @@ const saveBoundedStyle = (
 const pageBackgroundColor = (background: PageBackground, fallback: string): string =>
   background.type === "color" ? background.color : background.type === "image" ? background.color ?? fallback : fallback;
 
+const nextPageTitle = (titles: readonly string[]): string => {
+  const occupied = new Set(titles);
+  let number = titles.length + 1;
+  let title = `Page ${number}`;
+  while (occupied.has(title)) title = `Page ${++number}`;
+  return title;
+};
+
+const nextPageSlug = (slugs: readonly string[]): string => {
+  const occupied = new Set(slugs);
+  let number = slugs.length + 1;
+  let slug = `page-${number}`;
+  while (occupied.has(slug)) slug = `page-${++number}`;
+  return slug;
+};
+
+const movePageId = (pageIds: readonly string[], sourcePageId: string, targetPageId: string): string[] => {
+  const sourceIndex = pageIds.indexOf(sourcePageId);
+  const targetIndex = pageIds.indexOf(targetPageId);
+  if (sourceIndex < 0 || targetIndex < 0) return [];
+  const reordered = [...pageIds];
+  reordered.splice(sourceIndex, 1);
+  reordered.splice(sourceIndex < targetIndex ? targetIndex - 1 : targetIndex, 0, sourcePageId);
+  return reordered;
+};
+
+const colorFromHexInput = (value: string): string | null => {
+  const normalized = value.trim().replace(/^#/, "");
+  return /^[0-9a-f]{6}$/i.test(normalized) ? `#${normalized.toLowerCase()}` : null;
+};
+
+const hexValueForColor = (color: string): string => colorFromHexInput(color)?.slice(1).toUpperCase() ?? "000000";
+
 const colorPickerPosition = (color: string): { hue: number; saturation: number; value: number } => {
   const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : "000000";
   const red = Number.parseInt(normalized.slice(0, 2), 16) / 255;
@@ -1459,7 +2413,7 @@ const makeWidget = ({
   const baseGeometry = centredGeometry(baseCanvas, type, zIndex, ordinal);
   const layoutGeometry = centredGeometry(layoutCanvas, type, zIndex, ordinal);
   const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
-  const id = `${type}-${crypto.randomUUID()}`;
+  const id = `${type}-${createClientId()}`;
 
   if (type === "text") {
     const font = fontCatalog[0];
@@ -1479,7 +2433,9 @@ const makeWidget = ({
         lineHeight: 0.95,
         letterSpacing: -2,
         fontWeight: 400,
-        textAlign: "left"
+        textAlign: "left",
+        sizing: "auto",
+        verticalAlign: "top"
       }
     };
   }
@@ -1524,7 +2480,7 @@ const makePictureWidget = ({
   };
   const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
   return {
-    id: `picture-${crypto.randomUUID()}`,
+    id: `picture-${createClientId()}`,
     name: `Image ${ordinal + 1}`,
     type: "picture",
     geometry: baseGeometry,

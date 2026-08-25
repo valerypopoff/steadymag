@@ -17,6 +17,10 @@ export const GeometrySchema = Type.Object({
   width: Type.Number({ minimum: 1 }),
   height: Type.Number({ minimum: 1 }),
   rotation: Type.Number(),
+  // Optional so existing schema-v5 documents keep validating. Resolution makes
+  // both values concrete false defaults for renderers and editor gestures.
+  flipX: Type.Optional(Type.Boolean()),
+  flipY: Type.Optional(Type.Boolean()),
   zIndex: Type.Integer(),
   opacity: Type.Number({ minimum: 0, maximum: 1 })
 });
@@ -63,6 +67,10 @@ export const TextWidgetSchema = Type.Intersect([
       // Keep numeric incoming values numeric when this schema is reused by Fastify/Ajv.
       // The string branch remains only for legacy documents without a catalogue font ID.
       fontWeight: Type.Union([Type.Number(), Type.String()]),
+      // Optional defaults preserve existing documents: text used auto height and
+      // top alignment before the Readymag-style resizing modes were exposed.
+      sizing: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("fixed")])),
+      verticalAlign: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")])),
       textAlign: Type.Optional(Type.Union([
         Type.Literal("left"),
         Type.Literal("center"),
@@ -162,14 +170,34 @@ export const PageBackgroundSchema = Type.Union([
 export type PageBackground = Static<typeof PageBackgroundSchema>;
 
 export const PageGuidesSchema = Type.Object({
+  scaleLayout: Type.Boolean(),
+  scaleLimit: Type.Number({ minimum: 240, maximum: 20_000 }),
   showVertical: Type.Boolean(),
   showHorizontal: Type.Boolean(),
+  showGrid: Type.Boolean(),
+  snap: Type.Boolean(),
+  showSizes: Type.Boolean(),
   columns: Type.Integer({ minimum: 1, maximum: 24 }),
   gutter: Type.Number({ minimum: 0, maximum: 200 }),
   margin: Type.Number({ minimum: 0, maximum: 1_000 }),
-  horizontalStep: Type.Number({ minimum: 4, maximum: 500 })
+  horizontalStep: Type.Number({ minimum: 4, maximum: 500 }),
+  gridColumns: Type.Integer({ minimum: 1, maximum: 96 }),
+  gridRowSize: Type.Number({ minimum: 4, maximum: 1_000 })
 });
 export type PageGuides = Static<typeof PageGuidesSchema>;
+
+/**
+ * Project colours are deliberately stored as fixed slots rather than a compact
+ * list. That makes dragging a swatch into an empty prominent slot durable
+ * without inventing a second, picker-local ordering format.
+ */
+export const projectColorLibrarySlotCount = 22;
+const ProjectColorSchema = Type.String({ pattern: "^#[0-9a-fA-F]{6}$" });
+export const ProjectColorLibrarySchema = Type.Array(
+  Type.Union([ProjectColorSchema, Type.Null()]),
+  { minItems: projectColorLibrarySlotCount, maxItems: projectColorLibrarySlotCount }
+);
+export type ProjectColorLibrary = Static<typeof ProjectColorLibrarySchema>;
 
 export const PageSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
@@ -188,13 +216,14 @@ export const PageSchema = Type.Object({
 export type Page = Static<typeof PageSchema>;
 
 export const ProjectDocumentSchema = Type.Object({
-  schemaVersion: Type.Literal(3),
+  schemaVersion: Type.Literal(5),
   id: Type.String({ minLength: 1 }),
   name: Type.String({ minLength: 1 }),
   slug: SlugSchema,
   pages: Type.Array(PageSchema, { minItems: 1 }),
   settings: Type.Object({
-    language: Type.String()
+    language: Type.String(),
+    colorLibrary: ProjectColorLibrarySchema
   })
 });
 export type ProjectDocument = Static<typeof ProjectDocumentSchema>;

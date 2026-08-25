@@ -191,7 +191,15 @@ describe("App command request validation", () => {
           }, {
             kind: "set-page-guides",
             pageId: "page-index",
-            patch: { showVertical: true, columns: 8 }
+            patch: { scaleLayout: true, showVertical: true, showGrid: true, columns: 8, gridColumns: 10, gridRowSize: 48 }
+          }, {
+            kind: "set-project-color-library",
+            colorLibrary: ["#227a8c", ...Array.from({ length: 21 }, () => null)]
+          }, {
+            kind: "set-widget-style",
+            pageId: "page-index",
+            widgetId: "home-title",
+            patch: { type: "text", sizing: "fixed", verticalAlign: "bottom" }
           }]
         }
       });
@@ -199,8 +207,59 @@ describe("App command request validation", () => {
       expect(receivedCommands).toMatchObject([
         { kind: "set-page-background", background: { type: "color", color: "#e55f64" } },
         { kind: "set-page-layout", patch: { width: 1_200, minHeight: 860 } },
-        { kind: "set-page-guides", patch: { showVertical: true, columns: 8 } }
+        { kind: "set-page-guides", patch: { scaleLayout: true, showVertical: true, showGrid: true, columns: 8, gridColumns: 10, gridRowSize: 48 } },
+        { kind: "set-project-color-library", colorLibrary: ["#227a8c", ...Array.from({ length: 21 }, () => null)] },
+        { kind: "set-widget-style", widgetId: "home-title", patch: { type: "text", sizing: "fixed", verticalAlign: "bottom" } }
       ]);
+
+      const pageLifecycleResponse = await app.inject({
+        method: "POST",
+        url: "/api/projects/project-1/commands",
+        headers: { cookie: login.headers["set-cookie"]! },
+        payload: {
+          expectedVersion: 2,
+          commands: [{
+            kind: "set-page-details",
+            pageId: "page-index",
+            title: "Updated page",
+            slug: "updated-page"
+          }, {
+            kind: "duplicate-page",
+            pageId: "page-index",
+            newPageId: "page-copy",
+            newWidgetIds: { "home-title": "home-title-copy" }
+          }, {
+            kind: "reorder-pages",
+            pageIds: ["page-copy", "page-index"]
+          }, {
+            kind: "delete-page",
+            pageId: "page-copy"
+          }]
+        }
+      });
+      expect(pageLifecycleResponse.statusCode).toBe(200);
+      expect(receivedCommands).toMatchObject([
+        { kind: "set-page-details", title: "Updated page", slug: "updated-page" },
+        { kind: "duplicate-page", newPageId: "page-copy", newWidgetIds: { "home-title": "home-title-copy" } },
+        { kind: "reorder-pages", pageIds: ["page-copy", "page-index"] },
+        { kind: "delete-page", pageId: "page-copy" }
+      ]);
+
+      const emptyTextStyleResponse = await app.inject({
+        method: "POST",
+        url: "/api/projects/project-1/commands",
+        headers: { cookie: login.headers["set-cookie"]! },
+        payload: {
+          expectedVersion: 3,
+          commands: [{
+            kind: "set-widget-style",
+            pageId: "page-index",
+            widgetId: "home-title",
+            patch: { type: "text" }
+          }]
+        }
+      });
+      expect(emptyTextStyleResponse.statusCode).toBe(400);
     } finally {
       await app.close();
     }

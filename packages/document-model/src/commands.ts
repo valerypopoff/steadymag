@@ -1,22 +1,27 @@
 import { getFont, type FontId } from "@steadymag/font-catalog";
 
+import { projectColorLibrarySlotCount } from "./types.js";
 import type {
   Geometry,
   LayoutName,
   PageBackground,
+  Page,
   PageGuides,
   PictureWidget,
+  ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
   TextWidget,
   Widget
 } from "./types.js";
-import { normalizeRotation, type GeometryPatch } from "./geometry.js";
+import { editableGeometryToggleProperties, geometryPatchProperties, normalizeRotation, type GeometryPatch } from "./geometry.js";
 import { DocumentValidationError, validateProjectDocument } from "./resolve.js";
 
 export {
   editableGeometryProperties,
+  editableGeometryToggleProperties,
   type EditableGeometryProperty,
+  type EditableGeometryToggleProperty,
   type GeometryPatch
 } from "./geometry.js";
 
@@ -33,6 +38,40 @@ export interface CreateWidgetCommand {
   widget: Widget;
 }
 
+/** Adds a blank authored page to the end of the project's ordered page list. */
+export interface CreatePageCommand {
+  kind: "create-page";
+  page: Page;
+}
+
+/** Changes the editor-facing label and published path of one page. */
+export interface SetPageDetailsCommand {
+  kind: "set-page-details";
+  pageId: string;
+  title: string;
+  slug: string;
+}
+
+/** Copies a page immediately after its source while assigning fresh stable IDs. */
+export interface DuplicatePageCommand {
+  kind: "duplicate-page";
+  pageId: string;
+  newPageId: string;
+  newWidgetIds: Record<string, string>;
+}
+
+/** Removes a page. The document model always retains at least one page. */
+export interface DeletePageCommand {
+  kind: "delete-page";
+  pageId: string;
+}
+
+/** Replaces the page order using the complete, existing set of page IDs. */
+export interface ReorderPagesCommand {
+  kind: "reorder-pages";
+  pageIds: string[];
+}
+
 export interface TextStylePatch {
   type: "text";
   fontId?: FontId;
@@ -42,6 +81,8 @@ export interface TextStylePatch {
   letterSpacing?: number;
   color?: string;
   textAlign?: "left" | "center" | "right" | "justify";
+  sizing?: "auto" | "fixed";
+  verticalAlign?: "top" | "bottom";
   tag?: TextWidget["content"]["tag"];
 }
 
@@ -101,15 +142,27 @@ export interface SetPageGuidesCommand {
   patch: Partial<PageGuides>;
 }
 
+/** Updates the ordered, project-shared palette slots used by editor controls. */
+export interface SetProjectColorLibraryCommand {
+  kind: "set-project-color-library";
+  colorLibrary: ProjectColorLibrary;
+}
+
 export type ProjectCommand =
   | CreateWidgetCommand
+  | CreatePageCommand
+  | SetPageDetailsCommand
+  | DuplicatePageCommand
+  | DeletePageCommand
+  | ReorderPagesCommand
   | SetTextCommand
   | SetWidgetStyleCommand
   | SetPictureContentCommand
   | SetGeometryCommand
   | SetPageBackgroundCommand
   | SetPageLayoutCommand
-  | SetPageGuidesCommand;
+  | SetPageGuidesCommand
+  | SetProjectColorLibraryCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
@@ -120,9 +173,37 @@ export const applyCommands = (
   const document = structuredClone(source);
 
   for (const command of commands) {
+    if (command.kind === "set-project-color-library") {
+      document.settings.colorLibrary = normalizeProjectColorLibrary(command.colorLibrary);
+      continue;
+    }
+    if (command.kind === "create-page") {
+      applyCreatePageCommand(document, command);
+      continue;
+    }
+    if (command.kind === "reorder-pages") {
+      applyReorderPagesCommand(document, command);
+      continue;
+    }
+
     const page = document.pages.find((candidate) => candidate.id === command.pageId);
     if (!page) {
       throw new DocumentValidationError(`Unknown page id: ${command.pageId}`);
+    }
+    if (command.kind === "set-page-details") {
+      applyPageDetailsCommand(document, page, command);
+      continue;
+    }
+    if (command.kind === "duplicate-page") {
+      applyDuplicatePageCommand(document, page, command);
+      continue;
+    }
+    if (command.kind === "delete-page") {
+      if (document.pages.length === 1) {
+        throw new DocumentValidationError("The last page cannot be deleted");
+      }
+      document.pages.splice(document.pages.indexOf(page), 1);
+      continue;
     }
     if (command.kind === "set-page-background") {
       validatePageBackground(command.background);
@@ -178,6 +259,130 @@ export const applyCommands = (
 
   validateProjectDocument(document);
   return document;
+};
+
+const applyCreatePageCommand = (document: ProjectDocument, command: CreatePageCommand): void => {
+  if (document.pages.some((candidate) => candidate.id === command.page.id)) {
+    throw new DocumentValidationError(`Duplicate page id: ${command.page.id}`);
+  }
+  if (document.pages.some((candidate) => candidate.slug === command.page.slug)) {
+    throw new DocumentValidationError(`Duplicate page slug: ${command.page.slug}`);
+  }
+  assertPageWidgetIds(command.page);
+  document.pages.push(structuredClone(command.page));
+};
+
+const applyPageDetailsCommand = (
+  document: ProjectDocument,
+  page: Page,
+  command: SetPageDetailsCommand
+): void => {
+  const title = command.title.trim();
+  assertNonEmptyString("Page title", title);
+  assertPageSlug(command.slug);
+  if (document.pages.some((candidate) => candidate.id !== page.id && candidate.slug === command.slug)) {
+    throw new DocumentValidationError(`Duplicate page slug: ${command.slug}`);
+  }
+  page.title = title;
+  page.slug = command.slug;
+};
+
+const applyDuplicatePageCommand = (
+  document: ProjectDocument,
+  page: Page,
+  command: DuplicatePageCommand
+): void => {
+  assertNonEmptyString("New page id", command.newPageId);
+  if (document.pages.some((candidate) => candidate.id === command.newPageId)) {
+    throw new DocumentValidationError(`Duplicate page id: ${command.newPageId}`);
+  }
+
+  const sourceWidgetIds = page.widgets.map((widget) => widget.id);
+  const suppliedWidgetIds = Object.keys(command.newWidgetIds);
+  if (sourceWidgetIds.length !== suppliedWidgetIds.length || sourceWidgetIds.some((id) => !(id in command.newWidgetIds))) {
+    throw new DocumentValidationError("Page duplication requires one new widget id for every source widget");
+  }
+  const newWidgetIds = sourceWidgetIds.map((id) => command.newWidgetIds[id]!);
+  if (newWidgetIds.some((id) => !id)) {
+    throw new DocumentValidationError("Page duplication requires non-empty widget ids");
+  }
+  if (new Set(newWidgetIds).size !== newWidgetIds.length) {
+    throw new DocumentValidationError("Page duplication requires distinct widget ids");
+  }
+  const existingWidgetIds = new Set(document.pages.flatMap((candidate) => candidate.widgets.map((widget) => widget.id)));
+  if (newWidgetIds.some((id) => existingWidgetIds.has(id))) {
+    throw new DocumentValidationError("Page duplication requires fresh widget ids");
+  }
+
+  const copy = structuredClone(page);
+  copy.id = command.newPageId;
+  copy.title = duplicatePageTitle(document, page.title);
+  copy.slug = duplicatePageSlug(document, page.slug);
+  copy.metadata.title = copy.title;
+  copy.widgets = copy.widgets.map((widget) => ({ ...widget, id: command.newWidgetIds[widget.id]! }));
+  document.pages.splice(document.pages.indexOf(page) + 1, 0, copy);
+};
+
+const applyReorderPagesCommand = (document: ProjectDocument, command: ReorderPagesCommand): void => {
+  if (command.pageIds.length !== document.pages.length || new Set(command.pageIds).size !== document.pages.length) {
+    throw new DocumentValidationError("Page reordering requires every page exactly once");
+  }
+  const byId = new Map(document.pages.map((page) => [page.id, page]));
+  const ordered = command.pageIds.map((id) => byId.get(id));
+  if (ordered.some((page) => page === undefined)) {
+    throw new DocumentValidationError("Page reordering contains an unknown page id");
+  }
+  document.pages = ordered as Page[];
+};
+
+const assertPageWidgetIds = (page: Page): void => {
+  if (new Set(page.widgets.map((widget) => widget.id)).size !== page.widgets.length) {
+    throw new DocumentValidationError(`Duplicate widget id on page ${page.id}`);
+  }
+};
+
+const duplicatePageTitle = (document: ProjectDocument, sourceTitle: string): string => {
+  const base = `${sourceTitle} copy`;
+  let title = base;
+  let suffix = 2;
+  const titles = new Set(document.pages.map((page) => page.title));
+  while (titles.has(title)) title = `${base} ${suffix++}`;
+  return title;
+};
+
+const duplicatePageSlug = (document: ProjectDocument, sourceSlug: string): string => {
+  const base = `${sourceSlug}-copy`;
+  let slug = base;
+  let suffix = 2;
+  const slugs = new Set(document.pages.map((page) => page.slug));
+  while (slugs.has(slug)) slug = `${base}-${suffix++}`;
+  return slug;
+};
+
+const assertPageSlug = (slug: string): void => {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+    throw new DocumentValidationError("Page URL must use lowercase letters, numbers, and hyphens");
+  }
+};
+
+const normalizeProjectColorLibrary = (colorLibrary: ProjectColorLibrary): ProjectColorLibrary => {
+  if (!Array.isArray(colorLibrary) || colorLibrary.length !== projectColorLibrarySlotCount) {
+    throw new DocumentValidationError(`Project color library must have ${projectColorLibrarySlotCount} slots`);
+  }
+
+  const seen = new Set<string>();
+  return colorLibrary.map((color) => {
+    if (color === null) return null;
+    if (!/^#[\da-f]{6}$/i.test(color)) {
+      throw new DocumentValidationError("Project color library values must be six-digit hexadecimal colours");
+    }
+    const normalized = color.toLowerCase();
+    if (seen.has(normalized)) {
+      throw new DocumentValidationError("Project color library cannot contain duplicate colours");
+    }
+    seen.add(normalized);
+    return normalized;
+  });
 };
 
 const validatePageBackground = (background: PageBackground): void => {
@@ -292,6 +497,14 @@ const applyTextStylePatch = (widget: TextWidget, patch: TextStylePatch): void =>
     widget.style.color = patch.color;
   }
   if (patch.textAlign !== undefined) widget.style.textAlign = patch.textAlign;
+  if (patch.sizing !== undefined) {
+    if (patch.sizing !== "auto" && patch.sizing !== "fixed") throw new DocumentValidationError("Text sizing must be auto or fixed");
+    widget.style.sizing = patch.sizing;
+  }
+  if (patch.verticalAlign !== undefined) {
+    if (patch.verticalAlign !== "top" && patch.verticalAlign !== "bottom") throw new DocumentValidationError("Text vertical alignment must be top or bottom");
+    widget.style.verticalAlign = patch.verticalAlign;
+  }
   if (patch.tag !== undefined) widget.content.tag = patch.tag;
 };
 
@@ -329,7 +542,7 @@ const applyPictureStylePatch = (widget: PictureWidget, patch: PictureStylePatch)
 const hasTextStyleChange = (patch: TextStylePatch): boolean =>
   patch.fontId !== undefined || patch.fontWeight !== undefined || patch.fontSize !== undefined ||
   patch.lineHeight !== undefined || patch.letterSpacing !== undefined || patch.color !== undefined ||
-  patch.textAlign !== undefined || patch.tag !== undefined;
+  patch.textAlign !== undefined || patch.sizing !== undefined || patch.verticalAlign !== undefined || patch.tag !== undefined;
 
 const validateFontReferences = (document: ProjectDocument): void => {
   for (const page of document.pages) {
@@ -409,6 +622,13 @@ const applyGeometryCommand = (widget: Widget, command: SetGeometryCommand): void
   };
 
   for (const [property, value] of Object.entries(patch)) {
+    if (!geometryPatchProperties.includes(property as typeof geometryPatchProperties[number])) {
+      throw new DocumentValidationError(`Geometry ${property} cannot be edited`);
+    }
+    if (editableGeometryToggleProperties.includes(property as typeof editableGeometryToggleProperties[number])) {
+      if (typeof value !== "boolean") throw new DocumentValidationError(`Geometry ${property} must be a boolean`);
+      continue;
+    }
     if (typeof value !== "number" || !Number.isFinite(value)) {
       throw new DocumentValidationError(`Geometry ${property} must be a finite number`);
     }

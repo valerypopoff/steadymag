@@ -16,6 +16,43 @@ describe("Viewer document", () => {
     expect(html).toContain("Field notes");
     expect(html).toContain('data-steadymag-viewer="true"');
     expect(html).not.toContain("studio.js");
+    expect(html).not.toContain("window.addEventListener('resize', update");
+  });
+
+  it("renders Text widgets with authored width and automatic height", () => {
+    const page = resolvePage(createFieldNotesDocument(), "index", "desktop");
+    const title = page.widgets.find((widget) => widget.type === "text");
+    if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={page} />);
+
+    expect(markup).toContain(`width:${title.geometry.width}px`);
+    expect(markup).toContain("height:auto");
+    expect(markup).not.toContain(`height:${title.geometry.height}px`);
+  });
+
+  it("clips fixed-height Text and anchors it within its authored box", () => {
+    const document = createFieldNotesDocument();
+    const title = document.pages[0]!.widgets.find((widget) => widget.type === "text");
+    if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
+    title.style.sizing = "fixed";
+    title.style.verticalAlign = "bottom";
+
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={resolvePage(document, "index", "desktop")} />);
+
+    expect(markup).toContain(`height:${title.geometry.height}px`);
+    expect(markup).toContain("overflow:hidden");
+    expect(markup).toContain("justify-content:flex-end");
+  });
+
+  it("renders resolved horizontal and vertical reflections in the shared widget transform", () => {
+    const document = createFieldNotesDocument();
+    const title = document.pages[0]!.widgets.find((widget) => widget.type === "text");
+    if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
+    title.geometry.flipX = true;
+    title.geometry.flipY = true;
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={resolvePage(document, "index", "desktop")} />);
+
+    expect(markup).toContain(`rotate(${title.geometry.rotation}deg) scaleX(-1) scaleY(-1)`);
   });
 
   it("marks owner previews as non-indexable", () => {
@@ -30,6 +67,20 @@ describe("Viewer document", () => {
     expect(html).toContain('name="robots" content="noindex, nofollow"');
     expect(html).toContain('data-layout="mobile"');
     expect(html).toContain('<html lang="ka">');
+  });
+
+  it("renders the saved scale-layout frame and a viewport recalculation for Preview and Viewer", () => {
+    const document = createFieldNotesDocument();
+    document.pages[0]!.guides = { ...document.pages[0]!.guides, scaleLayout: true, scaleLimit: 2_000 };
+    const page = resolvePage(document, "index", "desktop");
+    const html = renderViewerDocument({ page, canonicalUrl: "http://viewer.localhost/p/field-notes" });
+
+    expect(html).toContain('class="sm-viewer is-layout-scaled"');
+    expect(html).toContain('data-canvas-width="1440"');
+    expect(html).toContain('data-scale-limit="2000"');
+    expect(html).toContain("--sm-scaled-canvas-width");
+    expect(html).toContain("window.addEventListener('resize', update");
+    expect(viewerCss).toContain(".sm-viewer.is-layout-scaled");
   });
 
   it("keeps Viewer component CSS scoped when embedded in Studio", () => {
@@ -139,6 +190,8 @@ describe("Viewer document", () => {
     const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={page} />);
 
     expect(markup).not.toContain("sm-page-background");
+    expect(markup).not.toContain("is-layout-scaled");
+    expect(markup).toContain('class="sm-canvas-frame"');
     expect(markup).toContain('class="sm-canvas"');
   });
 });
