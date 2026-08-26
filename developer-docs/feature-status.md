@@ -28,11 +28,16 @@ must not be used to imply that an unlisted feature is available.
 - Text supports direct WYSIWYG editing, local reviewed fonts, Auto height and
   Fixed-size clipping modes, alignment, rotation/flip, and persistent inline
   colour ranges. See [Text, typography, and colour](text-typography-and-colour.md).
-- Selection supports click, additive marquee, edge-touch marquee intersection,
-  multi-widget movement/nudge/delete/copy, axis locking, and alt-drag copies.
+- Selection supports click, Shift-click and Shift-marquee toggling, edge-touch
+  marquee intersection, multi-widget movement/nudge/delete/copy, axis locking,
+  and alt-drag copies.
   Dock and floating settings interactions preserve it; only a Canvas
   interaction can replace or clear it. Hovering a Canvas element keeps the
   standard pointer and exposes only a non-interactive boundary outline.
+- The loaded Studio session supports Ctrl/Cmd+Z undo and Ctrl/Cmd+Shift+Z redo
+  for successful draft command batches. Native text-entry controls retain
+  their browser history; project switches and conflict recovery reset Studio
+  history rather than replaying stale snapshots.
 - The Layers panel lists the actual stack front-to-back. Widget rows reorder
   live as the actual row follows the pointer and crosses another row's midpoint
   in either direction; release persists one normalized z-index order for the
@@ -47,7 +52,9 @@ must not be used to imply that an unlisted feature is available.
   corresponding Widgets-palette glyph and colour identity.
 - All editor setting controls expose their documented tooltip and shortcut
   without browser focus rings. An active control hides its own tooltip while
-  its associated panel is open.
+  its associated panel is open. Letter shortcuts work from both their produced
+  character and their physical Latin key, so alternate keyboard layouts remain
+  supported; native editable fields retain their own keystrokes.
 - The page-height diamond supports hover readout, direct numeric input,
   pointer drag, and continuous lower-edge growth. The page box stays centered
   while it fits and is top anchored once it exceeds the editor viewport.
@@ -69,7 +76,8 @@ must not be used to imply that an unlisted feature is available.
 ### Viewing and publishing
 
 - Canvas uses Studio-only selection and controls. Preview disables editing and
-  renders the draft through the same shared renderer as the public Viewer.
+  renders the settled, authoritative draft through the same shared renderer as
+  the public Viewer; it cannot be opened midway through a queued draft write.
 - Publication creates an immutable revision with an asset manifest. Public URLs
   resolve only that revision; a later draft change cannot alter it.
 - Public/Preview scrolling is limited by the page box. Editor scrolling reaches
@@ -106,7 +114,7 @@ Use these after related changes in addition to automated checks.
 | Draft safety | Make two quick Canvas edits; each persists in order, and a stale response reloads rather than overwrites the newer draft. |
 | Rendering parity | Put a rotated widget outside the artboard; it paints in Canvas, Preview, and public output, while public scroll range still ends at page-box bounds. |
 | Text | Double-click Text, edit in the middle, colour one selected word, blur, reload, Preview, and publish; the selection-only colour must survive. |
-| Selection | Start a marquee outside the artboard and only touch a widget edge; it must select. Shift-drag, Alt-drag, and Delete/Backspace must retain their documented semantics. |
+| Selection | Start a marquee outside the artboard and only touch a widget edge; it must select. Shift-marquee an already-selected member to remove it, then repeat to add it back. Shift-drag, Alt-drag, and Delete/Backspace must retain their documented semantics. Use a synthetic non-Latin `KeyQ`/`KeyS` event to confirm physical dock and guide shortcuts still work. |
 | Layers | Drag the lowest Layers row onto the top row, reload, Preview, and publish; the rendered overlap order and active-layout z-indexes must match the panel. Toggle visibility in each layout and lock a row; hidden widgets do not render, while locked widgets cannot Canvas-drag but can still resize/rotate/edit. |
 | Background | Change hue/value while dragging and choose image opacity; Canvas/Preview show the retained solid base correctly. |
 | Pages | Attempt to delete the only page; it must be rejected. Duplicate/reorder a page then publish and navigate both public URLs. |

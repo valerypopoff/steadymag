@@ -138,6 +138,9 @@ interface Gesture extends GeometryTarget {
   constrainAxis?: DragAxis;
 }
 
+type PointerSelectionMode = "replace" | "add" | "toggle";
+type MarqueeSelectionMode = "replace" | "toggle";
+
 interface TransientGeometry {
   geometries: Readonly<Record<string, Geometry>>;
   duplicate: boolean;
@@ -147,6 +150,7 @@ interface MarqueeGesture {
   pointerId: number;
   start: CanvasPoint;
   initialWidgetIds: readonly string[];
+  selectionMode: MarqueeSelectionMode;
   current?: CanvasPoint;
 }
 
@@ -501,9 +505,26 @@ export const CanvasEditor = ({
     if (disabled || commitInFlightRef.current || gestureRef.current) return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
-    const selectedIds = selectionForPointer(selectedWidgetIds, widget.id, event.shiftKey);
+    // Shift-clicking a Canvas widget is a true selection toggle. Alt+Shift is
+    // reserved for the documented duplicate-and-axis-lock gesture, so it
+    // remains additive before copying the selection.
+    const selectionMode: PointerSelectionMode = mode.kind !== "move" || !event.shiftKey
+      ? "replace"
+      : event.altKey
+        ? "add"
+        : "toggle";
+    const selectedOnPointerDown = selectedWidgetIds.includes(widget.id);
+    const toggledOff = selectionMode === "toggle" && selectedOnPointerDown;
+    const selectedIds = selectionForPointer(selectedWidgetIds, widget.id, selectionMode);
     const selected = page.widgets.filter((candidate) => selectedIds.includes(candidate.id));
-    if (selected.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    overlayRef.current?.focus();
+    onSelectionChange(selectedIds);
+    // A Shift interaction that removes this widget is purely a selection
+    // gesture even if the pointer then travels; do not unexpectedly move the
+    // remaining selected widgets underneath it.
+    if (toggledOff || selected.length === 0) return;
     // Resize and rotation have an unambiguous single-object frame. A multi-
     // selection remains movable and copyable, but does not expose misleading
     // per-object transform handles.
@@ -514,10 +535,6 @@ export const CanvasEditor = ({
     const movable = mode.kind === "move"
       ? selected.filter((candidate) => candidate.locked !== true)
       : selected;
-    event.preventDefault();
-    event.stopPropagation();
-    overlayRef.current?.focus();
-    onSelectionChange(selectedIds);
     if (movable.length === 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const widgetIds = movable.map((candidate) => candidate.id);
@@ -611,7 +628,11 @@ export const CanvasEditor = ({
       event.preventDefault();
       const point = getCanvasPoint(event.clientX, event.clientY);
       if (!point) return;
-      setMarquee({ ...marqueeGesture, current: point });
+      const nextMarquee = marqueeGesture.selectionMode === "replace" && event.shiftKey
+        ? { ...marqueeGesture, selectionMode: "toggle" as const, current: point }
+        : { ...marqueeGesture, current: point };
+      marqueeRef.current = nextMarquee;
+      setMarquee(nextMarquee);
       return;
     }
     const active = gestureRef.current;
@@ -684,8 +705,8 @@ export const CanvasEditor = ({
       const selected = pageRef.current.widgets
         .filter((widget) => boundsOverlap(visualBoundsForGeometry(displayedGeometryRef.current(widget)), bounds))
         .map((widget) => widget.id);
-      onSelectionChangeRef.current(marqueeGesture.initialWidgetIds.length > 0
-        ? uniqueWidgetIds([...marqueeGesture.initialWidgetIds, ...selected])
+      onSelectionChangeRef.current(marqueeGesture.selectionMode === "toggle"
+        ? toggleSelectedWidgetIds(marqueeGesture.initialWidgetIds, selected)
         : selected);
       return;
     }
@@ -738,8 +759,12 @@ export const CanvasEditor = ({
     if (!point) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const initialWidgetIds = event.shiftKey ? selectedWidgetIds : [];
-    marqueeRef.current = { pointerId: event.pointerId, start: point, initialWidgetIds };
+    marqueeRef.current = {
+      pointerId: event.pointerId,
+      start: point,
+      initialWidgetIds: [...selectedWidgetIds],
+      selectionMode: event.shiftKey ? "toggle" : "replace"
+    };
     setMarquee(marqueeRef.current);
     overlayRef.current?.focus();
   };
@@ -1270,12 +1295,23 @@ const isCanvasPoint = (value: unknown): value is CanvasPoint =>
 const selectionForPointer = (
   selectedWidgetIds: readonly string[],
   widgetId: string,
-  additive: boolean
-): string[] => selectedWidgetIds.includes(widgetId)
-  ? [...selectedWidgetIds]
-  : additive
-    ? uniqueWidgetIds([...selectedWidgetIds, widgetId])
-    : [widgetId];
+  mode: PointerSelectionMode
+): string[] => {
+  if (mode === "replace") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : [widgetId];
+  if (mode === "add") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : uniqueWidgetIds([...selectedWidgetIds, widgetId]);
+  return selectedWidgetIds.includes(widgetId)
+    ? selectedWidgetIds.filter((candidateId) => candidateId !== widgetId)
+    : uniqueWidgetIds([...selectedWidgetIds, widgetId]);
+};
+
+const toggleSelectedWidgetIds = (selectedWidgetIds: readonly string[], touchedWidgetIds: readonly string[]): string[] => {
+  const touched = new Set(touchedWidgetIds);
+  const selected = new Set(selectedWidgetIds);
+  return [
+    ...selectedWidgetIds.filter((widgetId) => !touched.has(widgetId)),
+    ...touchedWidgetIds.filter((widgetId) => !selected.has(widgetId))
+  ];
+};
 
 const keyDelta = (key: string, increment: number): CanvasPoint | null => {
   if (key === "ArrowLeft") return { x: -increment, y: 0 };

@@ -652,6 +652,25 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Layer reordering requires every widget exactly once"));
   });
 
+  it("restores a validated snapshot only for the same project document", () => {
+    const document = createDocument();
+    const changed = applyCommands(document, [{
+      kind: "set-text",
+      pageId: "page-index",
+      widgetId: "home-title",
+      text: "Changed title"
+    }]);
+    const restored = applyCommands(changed, [{ kind: "restore-document", document }]);
+
+    expect(restored).toEqual(document);
+    expect(restored).not.toBe(document);
+
+    const otherProject = structuredClone(document);
+    otherProject.id = "project-2";
+    expect(() => applyCommands(changed, [{ kind: "restore-document", document: otherProject }]))
+      .toThrow(new DocumentValidationError("A document restore must keep the project id"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;

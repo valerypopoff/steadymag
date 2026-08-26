@@ -269,6 +269,20 @@ describe("App command request validation", () => {
         { kind: "set-widget-locked", widgetId: "home-title", locked: true }
       ]);
 
+      const snapshot = structuredClone(document);
+      snapshot.pages[0]!.widgets = snapshot.pages[0]!.widgets.filter((widget) => widget.id !== "home-note");
+      const restoreResponse = await app.inject({
+        method: "POST",
+        url: "/api/projects/project-1/commands",
+        headers: { cookie: login.headers["set-cookie"]! },
+        payload: {
+          expectedVersion: 3,
+          commands: [{ kind: "restore-document", document: snapshot }]
+        }
+      });
+      expect(restoreResponse.statusCode).toBe(200);
+      expect(receivedCommands).toMatchObject([{ kind: "restore-document", document: { id: snapshot.id, pages: snapshot.pages } }]);
+
       const emptyTextStyleResponse = await app.inject({
         method: "POST",
         url: "/api/projects/project-1/commands",

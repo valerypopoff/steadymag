@@ -188,6 +188,16 @@ export interface SetProjectColorLibraryCommand {
   colorLibrary: ProjectColorLibrary;
 }
 
+/**
+ * Restores a previously validated snapshot of this same project document.
+ * Studio uses it for local undo/redo; the normal command/version boundary
+ * still owns persistence and conflict detection.
+ */
+export interface RestoreDocumentCommand {
+  kind: "restore-document";
+  document: ProjectDocument;
+}
+
 export type ProjectCommand =
   | CreateWidgetCommand
   | DeleteWidgetCommand
@@ -206,7 +216,8 @@ export type ProjectCommand =
   | SetPageBackgroundCommand
   | SetPageLayoutCommand
   | SetPageGuidesCommand
-  | SetProjectColorLibraryCommand;
+  | SetProjectColorLibraryCommand
+  | RestoreDocumentCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
@@ -214,9 +225,13 @@ export const applyCommands = (
 ): ProjectDocument => {
   validateProjectDocument(source);
   validateFontReferences(source);
-  const document = structuredClone(source);
+  let document = structuredClone(source);
 
   for (const command of commands) {
+    if (command.kind === "restore-document") {
+      document = applyRestoreDocumentCommand(document, command);
+      continue;
+    }
     if (command.kind === "set-project-color-library") {
       document.settings.colorLibrary = normalizeProjectColorLibrary(command.colorLibrary);
       continue;
@@ -344,6 +359,18 @@ export const applyCommands = (
 
   validateProjectDocument(document);
   return document;
+};
+
+const applyRestoreDocumentCommand = (
+  current: ProjectDocument,
+  command: RestoreDocumentCommand
+): ProjectDocument => {
+  if (command.document.id !== current.id) {
+    throw new DocumentValidationError("A document restore must keep the project id");
+  }
+  validateProjectDocument(command.document);
+  validateFontReferences(command.document);
+  return structuredClone(command.document);
 };
 
 const applyCreatePageCommand = (document: ProjectDocument, command: CreatePageCommand): void => {

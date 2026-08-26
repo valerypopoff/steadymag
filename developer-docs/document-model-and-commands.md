@@ -64,6 +64,7 @@ families are:
 | `create-page`, `set-page-details`, `duplicate-page`, `delete-page`, `reorder-pages` | flat page lifecycle |
 | `set-page-background`, `set-page-layout`, `set-guides` | canvas/background/guides changes |
 | `set-project-color-library` | exact 22-slot shared palette mutation |
+| `restore-document` | version-checked replacement with a validated snapshot of the same project document |
 
 `set-geometry` has page/layout routing and only accepts meaningful editable
 patches. Desktop writes base geometry; Mobile writes sparse overrides. `set-text`
@@ -83,6 +84,12 @@ removes it when it matches base. `set-widget-locked` stores a durable widget
 flag; omitted means unlocked for existing documents. Lock is intentionally not
 a general edit prohibition: it only blocks direct Canvas movement and Alt-drag
 duplication.
+
+`restore-document` is the persistence primitive for Studio's session-local
+undo/redo. It accepts a complete, schema-valid snapshot only when its document
+ID matches the current draft. It still flows through the ordinary expected
+draft-version check, asset-manifest validation, and no-op detection; it is not
+a bypass around the typed command service.
 
 The HTTP boundary validates the full command before calling the service, and
 the service applies it to the current versioned draft. A no-op result does not

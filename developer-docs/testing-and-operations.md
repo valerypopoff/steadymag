@@ -11,9 +11,13 @@ npm run dev
 
 This launcher starts loopback-only PostgreSQL (`55432`) and SeaweedFS (`58333`),
 applies migrations, starts the App at `http://localhost:3000`, and starts Vite
-Studio at `http://localhost:5173`. Bootstrap an owner in Studio on first use.
-The seeded public Viewer is available under the App’s `/p/...` route. Stop the
-processes with `Ctrl+C`; stop persistent local containers later with:
+Studio at `http://localhost:5173`. Both `dev` and `dev:stop` use the Docker
+Compose plugin when available and automatically fall back to the standalone
+`docker-compose` command for Docker Desktop installations that provide that
+binary instead.
+Bootstrap an owner in Studio on first use. The seeded public Viewer is available
+under the App’s `/p/...` route. Stop the processes with `Ctrl+C`; stop
+persistent local containers later with:
 
 ```powershell
 npm run dev:stop

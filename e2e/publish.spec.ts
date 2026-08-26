@@ -1274,20 +1274,60 @@ test("Canvas marquee, constrained movement, duplicate drag, and both deletion ke
   await expect(page.locator("[data-selected-widget-id]")).toHaveCount(1);
   await expect(page.locator(".canvas-editor-overlay")).toHaveCSS("box-shadow", "none");
 
-  const startX = Math.min(...bounds.map((item) => item.x)) - 8;
-  const startY = Math.min(...bounds.map((item) => item.y)) - 8;
-  const endX = Math.max(...bounds.map((item) => item.x + item.width)) + 8;
-  const endY = Math.max(...bounds.map((item) => item.y + item.height)) + 8;
+  // The second generated widget is cascaded lower/right of the first, so its
+  // lower-right corner is an unoccupied sliver. Shift-marqueeing it adds only
+  // that unselected widget without toggling the already selected first one.
+  const second = bounds[1]!;
   await page.keyboard.down("Shift");
-  await page.mouse.move(startX, startY);
+  await page.mouse.move(second.x + second.width + 8, second.y + second.height + 8);
   await page.mouse.down();
-  await page.mouse.move(endX, endY, { steps: 6 });
+  await page.mouse.move(second.x + second.width - 5, second.y + second.height - 5, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up("Shift");
   await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
 
+  // Shift-marquee is a true toggle too. A rectangle that touches one member
+  // removes it from a multi-selection; the same rectangle adds it back. This
+  // specifically covers mouse-down → Shift → drag as well as Shift held first.
+  const shiftMarqueeFirst = async (): Promise<void> => {
+    await page.mouse.move(marqueeStartOutsidePage, first.y);
+    await page.mouse.down();
+    await page.keyboard.down("Shift");
+    await page.mouse.move(first.x + 5, first.y + 5, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+  };
+  await shiftMarqueeFirst();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(1);
+  await expect(page.locator(`[data-selected-widget-id="${sourceIds[0]!}"]`)).toHaveCount(0);
+  await shiftMarqueeFirst();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+
+  // Shift-click is a true toggle: it removes an already selected Canvas
+  // widget without disturbing the other selected widget.
+  await sourceWidgets[0]!.click({ modifiers: ["Shift"] });
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(1);
+
   // Compatible selections expose the shared type settings once and apply the
-  // chosen value to every selected widget in the same write.
+  // chosen value to every selected widget in the same write. Shift-dragging
+  // the unselected first widget adds it back before moving the full selection.
+  const beforeMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
+  const firstBounds = await sourceWidgets[0]!.boundingBox();
+  if (!firstBounds) throw new Error("First Canvas widget is missing.");
+  await page.keyboard.down("Shift");
+  await page.mouse.move(firstBounds.x + firstBounds.width / 2, firstBounds.y + firstBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(firstBounds.x + firstBounds.width / 2 + 55, firstBounds.y + firstBounds.height / 2 + 9, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  const afterMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
+  for (let index = 0; index < sourceWidgets.length; index += 1) {
+    expect(afterMove[index]!.x).toBeGreaterThan(beforeMove[index]!.x);
+    expect(afterMove[index]!.y).toBeCloseTo(beforeMove[index]!.y, 1);
+  }
+
   const shapeProperties = page.getByLabel("Widget properties");
   await expect(shapeProperties).toBeVisible();
   await shapeProperties.locator('input[type="color"]').evaluate((element) => {
@@ -1301,22 +1341,6 @@ test("Canvas marquee, constrained movement, duplicate drag, and both deletion ke
   await expect.poll(async () => Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
     (element) => getComputedStyle(element).backgroundColor
   )))).toEqual(["rgb(18, 52, 86)", "rgb(18, 52, 86)"]);
-
-  const beforeMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
-  const firstBounds = await sourceWidgets[0]!.boundingBox();
-  if (!firstBounds) throw new Error("First selected widget is missing.");
-  await page.keyboard.down("Shift");
-  await page.mouse.move(firstBounds.x + firstBounds.width / 2, firstBounds.y + firstBounds.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(firstBounds.x + firstBounds.width / 2 + 55, firstBounds.y + firstBounds.height / 2 + 9, { steps: 8 });
-  await page.mouse.up();
-  await page.keyboard.up("Shift");
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  const afterMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
-  for (let index = 0; index < sourceWidgets.length; index += 1) {
-    expect(afterMove[index]!.x).toBeGreaterThan(beforeMove[index]!.x);
-    expect(afterMove[index]!.y).toBeCloseTo(beforeMove[index]!.y, 1);
-  }
 
   const movedFirstBounds = await sourceWidgets[0]!.boundingBox();
   if (!movedFirstBounds) throw new Error("Moved widget is missing.");
@@ -1350,6 +1374,73 @@ test("Canvas marquee, constrained movement, duplicate drag, and both deletion ke
   await page.keyboard.press("Backspace");
   await expect(sourceWidgets[0]!).toHaveCount(0);
   await expect(sourceWidgets[1]!).toHaveCount(0);
+});
+
+test("editor history undoes and redoes durable Canvas edits with Control or Command", async ({ page }) => {
+  await signIn(page);
+
+  const pagesButton = page.getByRole("button", { name: "Pages", exact: true });
+  if (await pagesButton.getAttribute("aria-pressed") !== "true") await pagesButton.click();
+  await page.locator('aside[aria-label="Pages"]').getByRole("button", { name: "Add page" }).click();
+  await expect(page.getByRole("status")).toContainText("Blank page added.");
+  await pagesButton.click();
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(0);
+
+  await addWidget(page, "Rectangle");
+  await expect(page.getByRole("status")).toContainText("added to the");
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(1);
+
+  const primaryModifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${primaryModifier}+z`);
+  await expect(page.getByRole("status")).toContainText("Undid the last draft edit.");
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(0);
+
+  await page.keyboard.press(`${primaryModifier}+Shift+z`);
+  await expect(page.getByRole("status")).toContainText("Redid the draft edit.");
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(1);
+
+  // A new document edit after undo must drop the stale redo branch.
+  await page.keyboard.press(`${primaryModifier}+z`);
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(0);
+  await addWidget(page, "Ellipse");
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(1);
+  await page.keyboard.press(`${primaryModifier}+Shift+z`);
+  await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(1);
+  await expect(page.getByRole("status")).not.toContainText("Redid the draft edit.");
+});
+
+test("Canvas shortcuts accept physical Latin keys on a non-Latin keyboard layout", async ({ page }) => {
+  await signIn(page);
+
+  const pressPhysicalShortcut = async (code: string, key: string): Promise<void> => {
+    await page.evaluate(({ code: keyboardCode, key: keyboardKey }) => {
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: keyboardCode,
+        key: keyboardKey
+      }));
+    }, { code, key });
+  };
+
+  // Russian keyboard layout: physical Q produces й. The Layers shortcut is
+  // nevertheless documented as Q and must still operate on the Canvas.
+  await pressPhysicalShortcut("KeyQ", "й");
+  await expect(page.locator('aside[aria-label="Layers"]')).toBeVisible();
+  await pressPhysicalShortcut("KeyQ", "й");
+  await expect(page.locator('aside[aria-label="Layers"]')).toBeHidden();
+
+  const guidesButton = page.getByRole("button", { name: "Guides", exact: true });
+  await guidesButton.click();
+  const guides = page.locator('aside[aria-label="Guides"]');
+  const snap = guides.getByRole("button", { name: "Snap" });
+  const previousSnap = await snap.getAttribute("aria-pressed");
+
+  // Russian keyboard layout: physical S produces ы. The H/G/S/X guide panel
+  // labels are real shortcuts, not decorative keycaps.
+  await pressPhysicalShortcut("KeyS", "ы");
+  await expect(snap).toHaveAttribute("aria-pressed", previousSnap === "true" ? "false" : "true");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
 });
 
 test("Text settings apply to every compatible selected widget", async ({ page }) => {

@@ -14,6 +14,7 @@ import {
   PageGuidesSchema,
   PageSchema,
   ProjectColorLibrarySchema,
+  ProjectDocumentSchema,
   TextColorRangeSchema,
   type LayoutName,
   type ProjectCommand,
@@ -192,6 +193,10 @@ const SetProjectColorLibraryCommandBody = Type.Object({
   kind: Type.Literal("set-project-color-library"),
   colorLibrary: ProjectColorLibrarySchema
 });
+const RestoreDocumentCommandBody = Type.Object({
+  kind: Type.Literal("restore-document"),
+  document: ProjectDocumentSchema
+});
 const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
   commands: Type.Array(Type.Union([
@@ -212,7 +217,8 @@ const CommandsBody = Type.Object({
     SetPageBackgroundCommandBody,
     SetPageLayoutCommandBody,
     SetPageGuidesCommandBody,
-    SetProjectColorLibraryCommandBody
+    SetProjectColorLibraryCommandBody,
+    RestoreDocumentCommandBody
   ]), { minItems: 1 })
 });
 const PublishBody = Type.Object({ expectedVersion: Type.Integer({ minimum: 0 }) });

@@ -35,16 +35,20 @@ Selection is Studio-only state and supports the following contract.
 | Gesture/key | Effect |
 | --- | --- |
 | Click a widget | select it; click blank Canvas to clear |
+| Shift + click a widget | toggle that widget into or out of the current selection |
 | Drag blank Canvas, anywhere | rectangular marquee selects every widget whose rotated visual bounds intersect it, including edge contact |
-| Shift + marquee | add intersecting widgets to current selection |
+| Shift + marquee | toggle every intersecting widget in the current selection: already-selected widgets are removed, and unselected widgets are added. Shift may be held before starting the marquee or pressed at any point while drawing it. |
 | Drag selected widget(s) | move every selected unlocked widget; locked members remain selected but stay in place |
-| Shift + drag | lock movement to the gesture’s first dominant axis |
+| Shift + drag an unselected widget | add it to the selection, then move that selection on the gesture's first dominant axis |
+| Shift + drag a selected widget | remove it from the selection — including from a multi-selection — without beginning a transform |
 | Alt + drag | duplicate then drag; fresh IDs and higher stack order |
 | Alt + Shift + drag | duplicate and axis-lock |
 | Backspace/Delete | delete selection, except while native editable content owns focus |
 | Arrow key | nudge selection as implemented by Canvas keyboard controls |
 | Ctrl/Cmd+C then Ctrl/Cmd+V | same-page, same-layout widget duplicate with a cascading 24px offset |
 | plain-text paste onto Canvas | create one Text widget containing the pasted text |
+| Ctrl/Cmd+Z | undo the most recent successful draft command batch in this Studio session |
+| Ctrl/Cmd+Shift+Z | redo the most recently undone draft command batch in this Studio session |
 
 One selected widget can resize/rotate. A multi-selection can move, copy,
 delete, and nudge, but does not expose ambiguous resize or rotate handles. Auto
@@ -61,6 +65,14 @@ submits a single `set-geometry` command batch only if it changed. Window-level
 Pointer Event listeners finish captured gestures even when React renders during
 the gesture. Escape/pointer cancellation restores the snapshot.
 
+Studio records up to 100 successful document mutations per loaded project.
+Undo/redo submits the corresponding complete snapshot through the normal
+version-checked `restore-document` command, so Canvas, Preview, and a reload
+all agree. A new successful mutation clears redo; loading another project or
+recovering a stale/conflicted draft clears both histories. Native inputs and
+the active WYSIWYG `contentEditable` surface retain browser undo/redo instead
+of being intercepted by the Canvas shortcut.
+
 ## Context controls and dismissal
 
 Canvas selection changes only through explicit Canvas interactions: clicking a
@@ -76,10 +88,16 @@ Canvas dock widgets are aligned to the dock width and use a notch pointing to
 the source tab. Clicking elsewhere closes them. The primary dock shortcuts are
 Pages **M**, Devices **D**, Layers **Q**, and Add widget **W**. The vertical
 lines utility opens Guides/Grid/Layout, and project settings is a separate
-utility. Tooltips label their controls and hotkeys. An open panel suppresses
-the source button's tip, and editor buttons never use browser focus outlines:
-the editor relies on the panel/pressed state instead. Preview toggles with
-**P**.
+utility. Its display controls also work by keyboard: Guides **H**, Grid **G**,
+Snap **S**, and Sizes **X**. Tooltips label their controls and hotkeys. An open
+panel suppresses the source button's tip, and editor buttons never use browser
+focus outlines: the editor relies on the panel/pressed state instead. Preview
+toggles with **P**. All letter shortcuts match both the produced character and
+the physical Latin key, so they remain usable with a non-Latin keyboard layout;
+they never intercept native editable fields. Persistent guide shortcuts reject
+new input while a prior draft write is queued; the same synchronous guard backs
+the Guides UI buttons. Preview opens only after those writes settle so its
+renderer starts from the authoritative draft.
 
 Layers is the front-to-back visual stack for the active layout. While dragging
 one widget row, the real row follows the pointer vertically—there is no native
@@ -136,6 +154,8 @@ are editor chrome and never appear in Preview/public output.
 - canvas geometry contract: `apps/studio/src/canvas-geometry.ts` and
   `apps/studio/src/canvas-geometry.test.ts`
 - Studio docks/shortcuts/settings: `apps/studio/src/studio-app.tsx`
+- keyboard shortcut matching: `apps/studio/src/editor-shortcuts.ts` and
+  `editor-shortcuts.test.ts`
 - persisted geometry/guides: `packages/document-model/src/types.ts`,
   `commands.ts`, `layout-scale.ts`
 - shared render geometry: `packages/renderer/src/viewer-page.tsx`

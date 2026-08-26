@@ -8,7 +8,7 @@
     "build": "pnpm -r build",
     "dev": "node --env-file-if-exists=.env.development scripts/dev.mjs",
     "dev:services": "docker compose -p steadymag-dev -f compose.dev.yaml up -d --wait",
-    "dev:stop": "docker compose -p steadymag-dev -f compose.dev.yaml down",
+    "dev:stop": "node scripts/dev-stop.mjs",
     "test": "pnpm -r test",
     "test:unit": "vitest run --config vitest.config.ts",
     "test:e2e": "playwright test",

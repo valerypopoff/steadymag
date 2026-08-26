@@ -30,6 +30,7 @@ import { textEditorOffsetBefore } from "@steadymag/renderer";
 import { CanvasEditor } from "./canvas-editor.js";
 import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
+import { matchesLetterShortcut } from "./editor-shortcuts.js";
 import { SystemScreen } from "./system-screen.js";
 
 interface Identity {
@@ -90,6 +91,11 @@ interface LayerPointerDrag {
   startY: number;
 }
 
+interface DraftHistoryEntry {
+  after: ProjectDocument;
+  before: ProjectDocument;
+}
+
 interface PreviewOptions {
   buttonsOnTop: boolean;
   customCursor: boolean;
@@ -118,6 +124,7 @@ const initialPreviewOptions = (): PreviewOptions => ({
 // compact rows, leaving the larger slots available for deliberate promotion.
 const projectColorLibrarySmallSlots = Array.from({ length: 14 }, (_, index) => index);
 const projectColorLibraryLargeSlots = Array.from({ length: 8 }, (_, index) => index + projectColorLibrarySmallSlots.length);
+const draftHistoryLimit = 100;
 
 // Contextual controls belong to the current selection. A pointer-down on any
 // selected widget (or its selection frame) continues the same edit instead of
@@ -238,6 +245,8 @@ export const StudioApp = () => {
   const projectRef = useRef<StudioProject | null>(null);
   const pageIdRef = useRef<string | null>(null);
   const projectLoadRequestRef = useRef(0);
+  const redoHistoryRef = useRef<DraftHistoryEntry[]>([]);
+  const undoHistoryRef = useRef<DraftHistoryEntry[]>([]);
   const layerDragOrderRef = useRef<string[] | null>(null);
   const layerListRef = useRef<HTMLDivElement>(null);
   const layerPointerDragRef = useRef<LayerPointerDrag | null>(null);
@@ -249,6 +258,16 @@ export const StudioApp = () => {
     setDraggedLayerId(null);
     setLayerDragOrder(null);
     setLayerPointerDrag(null);
+  };
+  const clearDraftHistory = (): void => {
+    undoHistoryRef.current = [];
+    redoHistoryRef.current = [];
+  };
+  const recordDraftHistory = (before: ProjectDocument, after: ProjectDocument): void => {
+    if (sameProjectDocument(before, after)) return;
+    undoHistoryRef.current.push({ before: structuredClone(before), after: structuredClone(after) });
+    if (undoHistoryRef.current.length > draftHistoryLimit) undoHistoryRef.current.shift();
+    redoHistoryRef.current = [];
   };
 
   const page = useMemo(
@@ -308,6 +327,13 @@ export const StudioApp = () => {
   );
 
   const enterPreview = (): void => {
+    // Canvas writes are deliberately serialized rather than applied
+    // optimistically. Do not enter a renderer view between a command being
+    // requested and its authoritative draft response.
+    if (busy || writeInFlightRef.current || pendingDraftWritesRef.current > 0) {
+      setNotice("Wait for the current draft change to finish saving.");
+      return;
+    }
     setWidgetId(null);
     setSelectedWidgetIds([]);
     clearLayerDrag();
@@ -367,6 +393,7 @@ export const StudioApp = () => {
       setPageDrafts({});
       setDraggedPageId(null);
       clearLayerDrag();
+      clearDraftHistory();
       setPreviewPanel(null);
       setPreviewOptions(initialPreviewOptions());
       setNotice("Workspace ready.");
@@ -374,6 +401,7 @@ export const StudioApp = () => {
     }
     const requestId = ++projectLoadRequestRef.current;
     clearLayerDrag();
+    clearDraftHistory();
     void loadProject(routeProjectId, requestId);
   }, [identity, routeProjectId]);
 
@@ -394,13 +422,14 @@ export const StudioApp = () => {
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
+        event.shiftKey ||
         !identity ||
         !routeProjectId ||
         !project ||
         isEditableKeyboardTarget(event.target)
       ) return;
 
-      if (event.key.toLowerCase() === "p") {
+      if (matchesLetterShortcut(event, "p")) {
         if (surfaceMode !== "canvas" && surfaceMode !== "preview") return;
         event.preventDefault();
         if (surfaceMode === "canvas") enterPreview();
@@ -409,10 +438,12 @@ export const StudioApp = () => {
       }
 
       if (surfaceMode !== "canvas") return;
-      const panel = ({ m: "pages", d: "devices", q: "layers", w: "widgets" } as const)[event.key.toLowerCase()];
-      if (!panel) return;
+      const panel = (["m", "d", "q", "w"] as const)
+        .find((shortcut) => matchesLetterShortcut(event, shortcut));
+      const panelForShortcut = panel ? ({ m: "pages", d: "devices", q: "layers", w: "widgets" } as const)[panel] : undefined;
+      if (!panelForShortcut) return;
       event.preventDefault();
-      setEditorPanel((current) => current === panel ? null : panel);
+      setEditorPanel((current) => current === panelForShortcut ? null : panelForShortcut);
     };
 
     window.addEventListener("keydown", toggleDockPanelFromShortcut);
@@ -484,6 +515,7 @@ export const StudioApp = () => {
       setPageDrafts({});
       setDraggedPageId(null);
       clearLayerDrag();
+      clearDraftHistory();
       setLayout("desktop");
       setSurfaceMode("canvas");
       setPreviewPanel(null);
@@ -550,10 +582,14 @@ export const StudioApp = () => {
     }
   };
 
-  const saveCommands = (commands: readonly ProjectCommand[]): Promise<boolean> => {
+  const saveCommands = (
+    commands: readonly ProjectCommand[],
+    options: { recordHistory?: boolean } = {}
+  ): Promise<boolean> => {
     if (commands.length === 0) return Promise.resolve(true);
     const targetProjectId = projectRef.current?.id;
     if (!targetProjectId) return Promise.resolve(false);
+    const recordHistory = options.recordHistory !== false;
     pendingDraftWritesRef.current += 1;
     beginBusy();
 
@@ -562,6 +598,7 @@ export const StudioApp = () => {
       try {
         const currentProject = projectRef.current;
         if (!currentProject || currentProject.id !== targetProjectId) return false;
+        const beforeDocument = structuredClone(currentProject.draftDocument);
         setNotice("Saving typed command…");
         const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/commands`, {
           method: "POST",
@@ -571,6 +608,7 @@ export const StudioApp = () => {
         projectRef.current = result.project;
         setProject(result.project);
         setAssets(result.assets);
+        if (recordHistory) recordDraftHistory(beforeDocument, result.project.draftDocument);
         setNotice(result.project.draftVersion === currentProject.draftVersion
           ? "No draft change to save."
           : `Draft saved as version ${result.project.draftVersion}.`);
@@ -603,15 +641,80 @@ export const StudioApp = () => {
     return true;
   };
 
+  const restoreDraftHistory = async (direction: "undo" | "redo"): Promise<boolean> => {
+    if (writeInFlightRef.current || pendingDraftWritesRef.current > 0) return false;
+    const source = direction === "undo" ? undoHistoryRef.current : redoHistoryRef.current;
+    const destination = direction === "undo" ? redoHistoryRef.current : undoHistoryRef.current;
+    const entry = source.at(-1);
+    const currentProject = projectRef.current;
+    if (!entry || !currentProject) return false;
+
+    const document = direction === "undo" ? entry.before : entry.after;
+    if (sameProjectDocument(document, currentProject.draftDocument)) {
+      clearDraftHistory();
+      return false;
+    }
+
+    const restored = await saveCommands([{
+      kind: "restore-document",
+      document: structuredClone(document)
+    }], { recordHistory: false });
+    if (!restored) return false;
+
+    source.pop();
+    destination.push(entry);
+    const nextPageId = document.pages.some((candidate) => candidate.id === pageIdRef.current)
+      ? pageIdRef.current
+      : document.pages[0]?.id ?? null;
+    const nextPage = document.pages.find((candidate) => candidate.id === nextPageId) ?? null;
+    const nextSelection = selectedWidgetIds.filter((candidateId) => nextPage?.widgets.some((candidate) => candidate.id === candidateId));
+    pageIdRef.current = nextPageId;
+    setPageId(nextPageId);
+    setSelectedWidgetIds(nextSelection);
+    setWidgetId(nextSelection.at(-1) ?? null);
+    setRevealWidgetId((current) => nextPage?.widgets.some((candidate) => candidate.id === current) ? current : null);
+    if (nextSelection.length === 0) setTextControl(null);
+    setNotice(direction === "undo" ? "Undid the last draft edit." : "Redid the draft edit.");
+    return true;
+  };
+
   const recoverDraftAfterWriteFailure = async (error: unknown, conflictMessage: string, targetProjectId: string): Promise<void> => {
     if (projectRef.current?.id !== targetProjectId) return;
     const failure = error instanceof ApiError && error.status === 409 ? conflictMessage : messageFor(error);
     try {
-      if (await reloadDraft(targetProjectId)) setNotice(`${failure} Latest draft reloaded.`);
+      if (await reloadDraft(targetProjectId)) {
+        clearDraftHistory();
+        setNotice(`${failure} Latest draft reloaded.`);
+      }
     } catch {
       if (projectRef.current?.id === targetProjectId) setNotice(failure);
     }
   };
+
+  useEffect(() => {
+    const handleUndoRedoShortcut = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        (!event.ctrlKey && !event.metaKey) ||
+        !matchesLetterShortcut(event, "z") ||
+        !identity ||
+        !routeProjectId ||
+        !project ||
+        surfaceMode !== "canvas" ||
+        isEditableKeyboardTarget(event.target)
+      ) return;
+
+      const source = event.shiftKey ? redoHistoryRef.current : undoHistoryRef.current;
+      if (source.length === 0 || busy || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
+      event.preventDefault();
+      void restoreDraftHistory(event.shiftKey ? "redo" : "undo");
+    };
+
+    window.addEventListener("keydown", handleUndoRedoShortcut);
+    return () => window.removeEventListener("keydown", handleUndoRedoShortcut);
+  }, [busy, identity, project, routeProjectId, selectedWidgetIds, surfaceMode]);
 
   const changePageDraft = (targetPageId: string, patch: Partial<{ title: string; slug: string }>): void => {
     const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
@@ -973,9 +1076,52 @@ export const StudioApp = () => {
   };
 
   const savePageGuides = (patch: Partial<PageGuides>): void => {
-    if (!page) return;
+    // Buttons are visually disabled by `busy`, but this synchronous guard is
+    // the actual write boundary: two events can arrive before React paints the
+    // disabled state. Each guide mutation must therefore use the latest draft.
+    if (!page || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
     void save({ kind: "set-page-guides", pageId: page.id, patch });
   };
+
+  useEffect(() => {
+    const handleGuideShortcut = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        busy ||
+        writeInFlightRef.current ||
+        pendingDraftWritesRef.current > 0 ||
+        !identity ||
+        !routeProjectId ||
+        !project ||
+        !page ||
+        surfaceMode !== "canvas" ||
+        isEditableKeyboardTarget(event.target)
+      ) return;
+
+      const visibleGuides = page.guides.showVertical || page.guides.showHorizontal;
+      const patch = matchesLetterShortcut(event, "h")
+        ? { showVertical: !visibleGuides, showHorizontal: !visibleGuides }
+        : matchesLetterShortcut(event, "g")
+          ? { showGrid: !page.guides.showGrid }
+          : matchesLetterShortcut(event, "s")
+            ? { snap: !page.guides.snap }
+            : matchesLetterShortcut(event, "x")
+              ? { showSizes: !page.guides.showSizes }
+              : null;
+      if (!patch) return;
+      event.preventDefault();
+      savePageGuides(patch);
+    };
+
+    window.addEventListener("keydown", handleGuideShortcut);
+    return () => window.removeEventListener("keydown", handleGuideShortcut);
+  }, [busy, identity, page, project, routeProjectId, savePageGuides, surfaceMode]);
 
   const saveProjectColorLibrary = (colorLibrary: ProjectColorLibrary): void => {
     void save({ kind: "set-project-color-library", colorLibrary });
@@ -1391,6 +1537,7 @@ export const StudioApp = () => {
         aria-label="Preview"
         aria-pressed={false}
         className="editor-preview-button"
+        disabled={busy}
         onClick={enterPreview}
         type="button"
       ><EditorPreviewIcon /><EditorControlTip label="Preview (P)" /></button>
@@ -2879,6 +3026,9 @@ const moveIdRelativeToTarget = (
 
 const sameIdOrder = (left: readonly string[], right: readonly string[]): boolean => left.length === right.length
   && left.every((candidate, index) => candidate === right[index]);
+
+const sameProjectDocument = (left: ProjectDocument, right: ProjectDocument): boolean =>
+  JSON.stringify(left) === JSON.stringify(right);
 
 const orderWidgetsForLayerPanel = (widgets: readonly Widget[], layout: LayoutName): Widget[] => widgets
   .map((widget, sourceIndex) => ({ widget, sourceIndex, zIndex: resolveWidget(widget, layout).geometry.zIndex }))
