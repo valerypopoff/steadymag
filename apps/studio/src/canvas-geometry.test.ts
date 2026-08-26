@@ -4,12 +4,15 @@ import type { Geometry } from "@steadymag/document-model";
 import { normalizeRotation } from "@steadymag/document-model/geometry";
 
 import {
+  canvasContentBounds,
   canvasPointFromClient,
+  canvasWorkAreaFor,
   geometryPatchFrom,
   hasGeometryPatch,
   moveGeometry,
   resizeGeometry,
-  rotateGeometry
+  rotateGeometry,
+  visualBoundsForGeometry
 } from "./canvas-geometry.js";
 
 const geometry: Geometry = {
@@ -71,5 +74,42 @@ describe("canvas geometry", () => {
     expect(rotated.rotation).toBe(90);
     expect(patch).toEqual({ x: 120, rotation: 390 });
     expect(hasGeometryPatch(geometryPatchFrom(geometry, geometry))).toBe(false);
+  });
+
+  it("uses the visual bounds of rotated freeform widgets", () => {
+    const bounds = visualBoundsForGeometry({ ...geometry, rotation: 90 });
+
+    expect(bounds.left).toBeCloseTo(140);
+    expect(bounds.top).toBeCloseTo(40);
+    expect(bounds.right).toBeCloseTo(260);
+    expect(bounds.bottom).toBeCloseTo(240);
+  });
+
+  it("keeps the page box and every outside widget in the editor work area", () => {
+    const bounds = canvasContentBounds(
+      { width: 1_000, minHeight: 600 },
+      [
+        { ...geometry, x: -120, y: 690, width: 80, height: 40, rotation: 0 },
+        { ...geometry, x: 1_050, y: -40, width: 50, height: 50, rotation: 0 }
+      ]
+    );
+
+    expect(bounds).toMatchObject({ left: -120, top: -40, right: 1_100, bottom: 730, width: 1_220, height: 770 });
+  });
+
+  it("gives Canvas scroll room to reach outside visual bounds in every direction", () => {
+    const workArea = canvasWorkAreaFor(
+      { width: 1_000, minHeight: 600 },
+      { left: -120, top: -40, right: 1_100, bottom: 730, width: 1_220, height: 770 },
+      1,
+      { width: 1_000, height: 600 }
+    );
+
+    expect(workArea).toEqual({
+      stageLeft: 184,
+      stageTop: 104,
+      width: 1_348,
+      height: 930
+    });
   });
 });

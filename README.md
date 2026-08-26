@@ -89,15 +89,24 @@ The Background layer opens the page background controls, while the Guides tool
 uses Readymag-style **Guides** and **Grid** tabs. **Width centered** is the
 actual page-box width for the active layout; columns/gutter/margin/row step and
 grid columns/row size are persisted page settings. The page box is a centered
-designer guide, not a crop: widgets may intentionally extend beyond it and the
-shared Canvas, Preview, and public Viewer all render that overflow.
+designer guide, not a widget crop: widgets may intentionally extend beyond it.
+Canvas calculates a scrollable work area from the rotated visual bounds of all
+widgets, with reachable space on every side, so an editor can reach and
+manipulate every object. Preview and public Viewer keep the page box as their
+scroll boundary: an outside widget may paint when it is already in the physical
+viewport, but it never enlarges the document's horizontal or vertical scroll
+range. A page box no taller than the viewport therefore has no document scroll
+and is centered on both axes; a taller page remains horizontally centered while
+its top-to-bottom document scroll is preserved.
 
 Its lower Guides, Grid, Snap, and Sizes controls respectively show the guide overlay, show the grid,
 snap direct manipulation to that grid, and show selection dimensions. **Scale
 layout** uses the available viewport's first limiting edge—width or height—to
 fit the page box, capped by the saved `Limit scale at` longest rendered edge.
 The same authored scale setting runs in Canvas, owner Preview, and the public
-Viewer; guides/grid/editor measurements remain Studio-only. Background media
+Viewer; guides/grid/editor measurements remain Studio-only. Its visual switch
+leaves the native checkbox as the pointer target, so mouse and keyboard input
+share the same persisted change path. Background media
 uses the same shared renderer and immutable revision manifest in Canvas,
 Preview, and Viewer.
 
@@ -235,6 +244,11 @@ elements and never enter a project document or published HTML. The Viewer CSS
 is scoped to its `.sm-viewer` root when embedded in Studio, while the public
 document adds its own page reset. Stored rotation is canonicalized to
 `[0, 360)`.
+
+Canvas work-area sizing is a pure geometry step: it unions the page box with
+the axis-aligned visual bounds of every rotated widget before applying the
+current zoom. It therefore remains deterministic and independent of React or
+browser layout measurement; DOM measurement is used only for auto-height text.
 
 All local mutations run through one FIFO write boundary. A short burst of
 completed inspector actions is queued in order and each command uses the latest

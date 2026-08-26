@@ -29,7 +29,9 @@ import {
 } from "@steadymag/renderer/viewer-page";
 
 import {
+  canvasContentBounds,
   canvasPointFromClient,
+  canvasWorkAreaFor,
   geometryPatchFrom,
   hasGeometryPatch,
   moveGeometry,
@@ -193,14 +195,23 @@ export const CanvasEditor = ({
     ? layoutScaleFor(renderedPage.canvas, page.guides, availableCanvasSize)
     : zoom;
   zoomRef.current = effectiveZoom;
+  const displayedGeometry = (widget: ResolvedWidget): Geometry => widget.type === "text" && widget.style.sizing !== "fixed"
+    ? { ...widget.geometry, height: textHeights[widget.id] ?? widget.geometry.height }
+    : widget.geometry;
+  const contentBounds = useMemo(() => canvasContentBounds(
+    renderedPage.canvas,
+    renderedPage.widgets.map(displayedGeometry)
+  ), [renderedPage.canvas, renderedPage.widgets, textHeights]);
+  const workArea = canvasWorkAreaFor(renderedPage.canvas, contentBounds, effectiveZoom, availableCanvasSize);
   const selectedWidget = renderedPage.widgets.find((widget) => widget.id === selectedWidgetId) ?? null;
 
   useLayoutEffect(() => {
     const shell = stageRef.current?.closest(".canvas-editor-shell") as HTMLElement | null;
     if (!shell) return;
     const updateAvailableSize = (): void => {
+      const shellStyle = window.getComputedStyle(shell);
       setAvailableCanvasSize({
-        width: Math.max(0, shell.clientWidth - 180),
+        width: Math.max(0, shell.clientWidth - cssPixelValue(shellStyle.paddingLeft) - cssPixelValue(shellStyle.paddingRight)),
         height: shell.clientHeight
       });
     };
@@ -609,9 +620,6 @@ export const CanvasEditor = ({
     });
   };
 
-  const displayedGeometry = (widget: ResolvedWidget): Geometry => widget.type === "text" && widget.style.sizing !== "fixed"
-    ? { ...widget.geometry, height: textHeights[widget.id] ?? widget.geometry.height }
-    : widget.geometry;
   const selectedGeometry = selectedWidget ? displayedGeometry(selectedWidget) : null;
   const selectedResizeHandles = selectedWidget?.type === "text" && selectedWidget.style.sizing !== "fixed"
     ? resizeHandles.filter((handle) => handle === "east" || handle === "west")
@@ -651,7 +659,7 @@ export const CanvasEditor = ({
       startScrollTop: shell.scrollTop,
       initialHeight: renderedPage.canvas.minHeight,
       initialStageBottom: stageBounds.bottom,
-      initiallyCentred: renderedPage.canvas.minHeight * zoomRef.current < shell.clientHeight,
+      initiallyCentred: isVerticallyCentred(stageBounds, shellBounds),
       shell,
       shellHeight: shell.clientHeight,
       shellTop: shellBounds.top,
@@ -715,156 +723,172 @@ export const CanvasEditor = ({
       />
       <div className="canvas-editor-viewport">
         <div
-          className="canvas-editor-stage"
-          ref={stageRef}
+          className="canvas-editor-workarea"
+          data-canvas-workarea="true"
           style={{
-            width: `${renderedPage.canvas.width * effectiveZoom}px`,
-            height: `${renderedPage.canvas.minHeight * effectiveZoom}px`,
-            "--canvas-stage-height": `${renderedPage.canvas.minHeight * effectiveZoom}px`
+            width: `${workArea.width}px`,
+            height: `${workArea.height}px`
           } as CSSProperties}
         >
           <div
-            className="canvas-editor-design"
+            className="canvas-editor-stage"
+            ref={stageRef}
             style={{
-              width: `${renderedPage.canvas.width}px`,
-              minHeight: `${renderedPage.canvas.minHeight}px`,
-              transform: `scale(${effectiveZoom})`
-            }}
+              left: `${workArea.stageLeft}px`,
+              top: `${workArea.stageTop}px`,
+              width: `${renderedPage.canvas.width * effectiveZoom}px`,
+              height: `${renderedPage.canvas.minHeight * effectiveZoom}px`,
+              "--canvas-stage-height": `${renderedPage.canvas.minHeight * effectiveZoom}px`
+            } as CSSProperties}
           >
-            <ViewerPage
-              assetUrlFor={assetUrlFor}
-              assets={assets}
-              className="canvas-editor-viewer"
-              includeBackground={false}
-              page={renderedPage}
-              scaleToViewport={false}
-              {...textEditorProps}
-              videoUrlFor={videoUrlFor}
-            />
-            <GuideOverlay page={renderedPage} />
             <div
-              aria-busy={disabled || isCommitting || gesture !== null}
-              aria-label="Freeform canvas"
-              className={`canvas-editor-overlay${editingTextWidgetId ? " is-text-editing" : ""}`}
-              onKeyDown={handleKeyDown}
-              onPointerDown={handleOverlayPointerDown}
-              ref={overlayRef}
-              tabIndex={0}
+              className="canvas-editor-design"
+              style={{
+                width: `${renderedPage.canvas.width}px`,
+                minHeight: `${renderedPage.canvas.minHeight}px`,
+                transform: `scale(${effectiveZoom})`
+              }}
             >
-              {renderedPage.widgets.map((widget) => (
-                <button
-                  aria-label={`Select ${widget.name}`}
-                  aria-pressed={selectedWidgetId === widget.id}
-                  className="canvas-widget-hit-target"
-                  data-canvas-flip-x={widget.geometry.flipX ? "true" : "false"}
-                  data-canvas-flip-y={widget.geometry.flipY ? "true" : "false"}
-                  data-canvas-widget-id={widget.id}
-                  disabled={disabled || isCommitting}
-                  key={widget.id}
-                  onDoubleClick={(event) => beginTextEditing(event, widget)}
-                  onPointerDown={(event) => beginGesture(event, widget, { kind: "move" })}
-                  style={boxStyle(displayedGeometry(widget))}
-                  type="button"
-                />
-              ))}
-              {selectedWidget && (
-                <div
-                  aria-label={`${selectedWidget.name} selection`}
-                  className={`canvas-selection-frame${selectedWidget.type === "text" ? " is-text" : ""}`}
-                  data-selected-widget-id={selectedWidget.id}
-                  role="group"
-                  style={boxStyle(selectedGeometry!)}
-                >
-                  {page.guides.showSizes && <span aria-hidden="true" className="canvas-selection-size-readout">{Math.round(selectedGeometry!.width)} × {Math.round(selectedGeometry!.height)}</span>}
-                  {selectedResizeHandles.map((handle) => (
-                    <button
-                      aria-label={`Resize ${selectedWidget.name} from ${handle.replace("-", " ")}`}
-                      className={`canvas-resize-handle is-${handle}`}
-                      disabled={disabled || isCommitting}
-                      key={handle}
-                      onPointerDown={(event) => beginGesture(event, selectedWidget, { kind: "resize", handle })}
-                      type="button"
-                    />
-                  ))}
+              <ViewerPage
+                assetUrlFor={assetUrlFor}
+                assets={assets}
+                className="canvas-editor-viewer"
+                includeBackground={false}
+                page={renderedPage}
+                scaleToViewport={false}
+                {...textEditorProps}
+                videoUrlFor={videoUrlFor}
+              />
+              <GuideOverlay page={renderedPage} />
+              <div
+                aria-busy={disabled || isCommitting || gesture !== null}
+                aria-label="Freeform canvas"
+                className={`canvas-editor-overlay${editingTextWidgetId ? " is-text-editing" : ""}`}
+                onKeyDown={handleKeyDown}
+                onPointerDown={handleOverlayPointerDown}
+                ref={overlayRef}
+                tabIndex={0}
+              >
+                {renderedPage.widgets.map((widget) => (
                   <button
-                    aria-label={`Rotate ${selectedWidget.name}`}
-                    className="canvas-rotate-handle"
+                    aria-label={`Select ${widget.name}`}
+                    aria-pressed={selectedWidgetId === widget.id}
+                    className="canvas-widget-hit-target"
+                    data-canvas-flip-x={widget.geometry.flipX ? "true" : "false"}
+                    data-canvas-flip-y={widget.geometry.flipY ? "true" : "false"}
+                    data-canvas-widget-id={widget.id}
                     disabled={disabled || isCommitting}
-                    onPointerDown={(event) => beginGesture(event, selectedWidget, { kind: "rotate" })}
+                    key={widget.id}
+                    onDoubleClick={(event) => beginTextEditing(event, widget)}
+                    onPointerDown={(event) => beginGesture(event, widget, { kind: "move" })}
+                    style={boxStyle(displayedGeometry(widget))}
                     type="button"
                   />
-                </div>
-              )}
+                ))}
+                {selectedWidget && (
+                  <div
+                    aria-label={`${selectedWidget.name} selection`}
+                    className={`canvas-selection-frame${selectedWidget.type === "text" ? " is-text" : ""}`}
+                    data-selected-widget-id={selectedWidget.id}
+                    role="group"
+                    style={boxStyle(selectedGeometry!)}
+                  >
+                    {page.guides.showSizes && <span aria-hidden="true" className="canvas-selection-size-readout">{Math.round(selectedGeometry!.width)} × {Math.round(selectedGeometry!.height)}</span>}
+                    {selectedResizeHandles.map((handle) => (
+                      <button
+                        aria-label={`Resize ${selectedWidget.name} from ${handle.replace("-", " ")}`}
+                        className={`canvas-resize-handle is-${handle}`}
+                        disabled={disabled || isCommitting}
+                        key={handle}
+                        onPointerDown={(event) => beginGesture(event, selectedWidget, { kind: "resize", handle })}
+                        type="button"
+                      />
+                    ))}
+                    <button
+                      aria-label={`Rotate ${selectedWidget.name}`}
+                      className="canvas-rotate-handle"
+                      disabled={disabled || isCommitting}
+                      onPointerDown={(event) => beginGesture(event, selectedWidget, { kind: "rotate" })}
+                      type="button"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-          <div
-            className="canvas-layout-height-control"
-            onPointerEnter={() => {
-              heightControlHoveredRef.current = true;
-              showHeightControl();
-            }}
-            onPointerLeave={() => {
-              heightControlHoveredRef.current = false;
-              scheduleHeightControlHide();
-            }}
-          >
-            {heightControlVisible && (isHeightInputEditing ? (
-              <input
-                aria-label="Page layout height in pixels"
-                className="canvas-layout-height-input"
-                disabled={disabled || isCommitting}
-                min={240}
-                onBlur={finishHeightInputEdit}
-                onChange={(event) => setHeightInputValue(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    discardHeightInputRef.current = true;
-                    event.currentTarget.blur();
-                  }
-                }}
-                onPointerDown={(event) => event.stopPropagation()}
-                ref={heightInputRef}
-                type="number"
-                value={heightInputValue}
-              />
-            ) : (
-              <button
-                aria-label="Edit page layout height"
-                className="canvas-layout-height-readout"
-                disabled={disabled || isCommitting}
-                onClick={beginHeightInputEdit}
-                type="button"
-              >
-                {formatPixelValue(renderedPage.canvas.minHeight)}
-              </button>
-            ))}
-            <button
-              aria-label="Resize page layout height"
-              className={`canvas-layout-height-handle${isLayoutHeightDragging ? " is-dragging" : ""}`}
-              disabled={disabled || isCommitting}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
-                event.preventDefault();
-                layoutGestureRef.current = null;
-                stopLayoutAutoScroll();
-                setIsLayoutHeightDragging(false);
-                setTransientHeight(null);
+            <div
+              className="canvas-layout-height-control"
+              onPointerEnter={() => {
+                heightControlHoveredRef.current = true;
+                showHeightControl();
+              }}
+              onPointerLeave={() => {
+                heightControlHoveredRef.current = false;
                 scheduleHeightControlHide();
               }}
-              onPointerDown={beginLayoutHeightGesture}
-              type="button"
-            />
+            >
+              {heightControlVisible && (isHeightInputEditing ? (
+                <input
+                  aria-label="Page layout height in pixels"
+                  className="canvas-layout-height-input"
+                  disabled={disabled || isCommitting}
+                  min={240}
+                  onBlur={finishHeightInputEdit}
+                  onChange={(event) => setHeightInputValue(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      discardHeightInputRef.current = true;
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  ref={heightInputRef}
+                  type="number"
+                  value={heightInputValue}
+                />
+              ) : (
+                <button
+                  aria-label="Edit page layout height"
+                  className="canvas-layout-height-readout"
+                  disabled={disabled || isCommitting}
+                  onClick={beginHeightInputEdit}
+                  type="button"
+                >
+                  {formatPixelValue(renderedPage.canvas.minHeight)}
+                </button>
+              ))}
+              <button
+                aria-label="Resize page layout height"
+                className={`canvas-layout-height-handle${isLayoutHeightDragging ? " is-dragging" : ""}`}
+                disabled={disabled || isCommitting}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  layoutGestureRef.current = null;
+                  stopLayoutAutoScroll();
+                  setIsLayoutHeightDragging(false);
+                  setTransientHeight(null);
+                  scheduleHeightControlHide();
+                }}
+                onPointerDown={beginLayoutHeightGesture}
+                type="button"
+              />
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
 };
+
+const cssPixelValue = (value: string): number => Number.parseFloat(value) || 0;
+
+const isVerticallyCentred = (stage: Pick<DOMRect, "top" | "height">, shell: Pick<DOMRect, "top" | "height">): boolean =>
+  Math.abs(stage.top - (shell.top + (shell.height - stage.height) / 2)) < 1;
 
 const GuideOverlay = ({ page }: { page: ResolvedPage }): ReactElement | null => {
   if (!page.guides.showVertical && !page.guides.showHorizontal && !page.guides.showGrid) return null;

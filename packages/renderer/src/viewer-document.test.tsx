@@ -101,12 +101,22 @@ describe("Viewer document", () => {
     expect(viewerCss).toContain(".sm-viewer.is-layout-scaled");
   });
 
-  it("treats the page box as a guide rather than an overflow clip", () => {
-    // ViewerPage is shared by the Canvas, Preview iframe, and published document.
-    // None of those surfaces may crop an intentionally out-of-box widget.
-    expect(viewerCss).toContain(".sm-viewer { min-height: 100vh; position: relative; overflow: visible;");
+  it("centres the page box when it fits while the Viewer scroll range still follows it", () => {
+    // The Canvas overrides the Viewer boundary for its authoring work area.
+    // Preview and public Viewer share the centered page box and scroll range.
+    expect(viewerCss).toContain(".sm-viewer { min-height: max(100vh, var(--sm-canvas-height)); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); place-items: center; overflow: clip;");
+    expect(viewerCss).toContain(".sm-canvas-frame { position: relative; z-index: 1; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); margin: 0; }");
     expect(viewerCss).toContain(".sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: visible; }");
-    expect(viewerCss).toContain(".sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: visible; }");
+    expect(viewerCss).toContain(".sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: clip; }");
+  });
+
+  it("provides the Viewer with the page dimensions required to center the page box", () => {
+    const page = resolvePage(createFieldNotesDocument(), "index", "desktop");
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={page} />);
+
+    expect(markup).toContain(`class="sm-viewer"`);
+    expect(markup).toContain(`--sm-canvas-width:${page.canvas.width}px`);
+    expect(markup).toContain(`--sm-canvas-height:${page.canvas.minHeight}px`);
   });
 
   it("keeps Viewer component CSS scoped when embedded in Studio", () => {

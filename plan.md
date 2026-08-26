@@ -1693,8 +1693,16 @@ than reimplemented by individual Text, Shape, Picture, or future widget panels.
   schema. Its whole authored box uses the native text cursor and receives direct
   clicks while editing, so the browser positions the caret at the click; a click
   outside Canvas text controls clears selection. The centered page box is a
-  designer guide only: no shared-renderer container may clip a widget merely
-  because it extends past that box, including with Scale layout enabled.
+  designer guide only, not a widget crop. Canvas computes a scrollable work
+  area from the rotated visual bounds of every object, including symmetric
+  horizontal access, so designers can reach objects on any side of the page
+  box. Preview and public Viewer instead use the page box (or an unscrollable
+  viewport when it is shorter) as their document-scroll boundary: widgets can
+  still paint outside the box if that area is physically visible, but they never
+  expand viewer scrolling. A page box that fits the viewport is centered on both
+  axes; a taller page is still horizontally centered and scrolls from its top.
+  Scale layout continues to fit the page box itself;
+  it does not use out-of-box objects to choose its scale.
   unavailable Video and Button entries are visibly disabled and labelled
   Planned rather than acting as dead controls.
 - **Inspector** opens when a widget is selected and uses the working typed

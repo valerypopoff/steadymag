@@ -3,7 +3,7 @@ import {
   normalizeRotation,
   type GeometryPatch
 } from "@steadymag/document-model/geometry";
-import type { Geometry } from "@steadymag/document-model";
+import type { Canvas, Geometry } from "@steadymag/document-model";
 
 export const MIN_WIDGET_SIZE = 24;
 
@@ -11,6 +11,30 @@ export interface CanvasPoint {
   x: number;
   y: number;
 }
+
+/**
+ * Axis-aligned world bounds. A Canvas work area uses these to expose all
+ * authored objects to editor scrolling, even when their own geometry is
+ * rotated beyond the page box.
+ */
+export interface CanvasBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasWorkArea {
+  width: number;
+  height: number;
+  stageLeft: number;
+  stageTop: number;
+}
+
+const CANVAS_WORKSPACE_GUTTER = 64;
+const CANVAS_WORKSPACE_BOTTOM_GUTTER = 96;
 
 export type ResizeHandle =
   | "north"
@@ -93,6 +117,87 @@ export const geometryPatchFrom = (initial: Geometry, current: Geometry): Geometr
 
 export const hasGeometryPatch = (patch: GeometryPatch): boolean =>
   editableGeometryProperties.some((property) => patch[property] !== undefined);
+
+export const visualBoundsForGeometry = (
+  geometry: Pick<Geometry, "x" | "y" | "width" | "height" | "rotation">
+): CanvasBounds => {
+  const radians = toRadians(geometry.rotation);
+  const halfWidth = geometry.width / 2;
+  const halfHeight = geometry.height / 2;
+  const centreX = geometry.x + halfWidth;
+  const centreY = geometry.y + halfHeight;
+  const horizontalRadius = Math.abs(Math.cos(radians)) * halfWidth + Math.abs(Math.sin(radians)) * halfHeight;
+  const verticalRadius = Math.abs(Math.sin(radians)) * halfWidth + Math.abs(Math.cos(radians)) * halfHeight;
+  return boundsFromEdges(
+    centreX - horizontalRadius,
+    centreY - verticalRadius,
+    centreX + horizontalRadius,
+    centreY + verticalRadius
+  );
+};
+
+/**
+ * The page box is always part of the Canvas work area. Every visible widget is
+ * then unioned into it so the editor can scroll to objects outside that guide.
+ */
+export const canvasContentBounds = (
+  canvas: Pick<Canvas, "width" | "minHeight">,
+  geometries: readonly Pick<Geometry, "x" | "y" | "width" | "height" | "rotation">[]
+): CanvasBounds => geometries.reduce(
+  (bounds, geometry) => unionBounds(bounds, visualBoundsForGeometry(geometry)),
+  boundsFromEdges(0, 0, canvas.width, canvas.minHeight)
+);
+
+/**
+ * Maps world-space visual content bounds to the scrollable Canvas work area.
+ * The page box remains the stage, with reachable space around any object that
+ * extends past it. The lower gutter is intentionally larger so the page-height
+ * control stays accessible above the editor dock.
+ */
+export const canvasWorkAreaFor = (
+  canvas: Pick<Canvas, "width" | "minHeight">,
+  bounds: CanvasBounds,
+  zoom: number,
+  viewport: { width: number; height: number }
+): CanvasWorkArea => {
+  const canvasWidth = canvas.width * zoom;
+  const canvasHeight = canvas.minHeight * zoom;
+  const leftOverflow = Math.max(0, -bounds.left * zoom);
+  const topOverflow = Math.max(0, -bounds.top * zoom);
+  const rightOverflow = Math.max(0, (bounds.right - canvas.width) * zoom);
+  const bottomOverflow = Math.max(0, (bounds.bottom - canvas.minHeight) * zoom);
+  const leftRoom = leftOverflow + (leftOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
+  const topRoom = topOverflow + (topOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
+  const rightRoom = rightOverflow + (rightOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
+  const bottomRoom = bottomOverflow + (bottomOverflow > 0 ? CANVAS_WORKSPACE_BOTTOM_GUTTER : 0);
+  const desiredStageLeft = Math.max(0, (viewport.width - canvasWidth) / 2);
+  const desiredStageTop = Math.max(0, (viewport.height - canvasHeight) / 2);
+  const stageLeft = Math.max(desiredStageLeft, leftRoom);
+  const stageTop = Math.max(desiredStageTop, topRoom);
+
+  return {
+    stageLeft,
+    stageTop,
+    width: Math.ceil(Math.max(viewport.width, stageLeft + canvasWidth + rightRoom)),
+    height: Math.ceil(Math.max(viewport.height, stageTop + canvasHeight + bottomRoom))
+  };
+};
+
+const boundsFromEdges = (left: number, top: number, right: number, bottom: number): CanvasBounds => ({
+  left,
+  top,
+  right,
+  bottom,
+  width: right - left,
+  height: bottom - top
+});
+
+const unionBounds = (left: CanvasBounds, right: CanvasBounds): CanvasBounds => boundsFromEdges(
+  Math.min(left.left, right.left),
+  Math.min(left.top, right.top),
+  Math.max(left.right, right.right),
+  Math.max(left.bottom, right.bottom)
+);
 
 const angleFrom = (centre: CanvasPoint, point: CanvasPoint): number =>
   Math.atan2(point.y - centre.y, point.x - centre.x) * 180 / Math.PI;
