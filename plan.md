@@ -1302,12 +1302,66 @@ delete, duplicate, the asset lifecycle, and motion are not implied by this
 completion. Basic Text/Shape authoring and the bundled local-font catalogue are
 instead completed by 6.3 below.
 
+This paragraph records the original single-selection increment. The later 6.2a
+slice below supersedes its deferral of multi-selection, marquee, delete, and
+duplicate; the remaining listed capabilities are still roadmap work.
+
 **Implementation order:** expand the pure command/geometry tests → implement
 the pointer/coordinate utilities → render `CanvasEditor` and its overlay using
 the shared renderer → integrate inspector and command recovery → add keyboard
 support → add browser parity/conflict tests.  Do not add snapping or
 multi-selection until these tests show that a single-widget transform has no
 renderer drift.
+
+### 6.2a Implementation increment — batch selection and destructive/copy gestures
+
+**Implementation status (2026-08-26): complete for the first batch-selection
+slice.** Canvas selection remains transient Studio state and never enters a
+project document or published HTML. A blank-workspace pointer drag can start
+anywhere in the Canvas workspace, including outside the page box, and makes a visible marquee; on release it selects
+every widget whose rotated visual bounds overlap the marquee, including edge
+contact. The page box stays a non-selectable layout guide with no Canvas-focus
+border. Shift-marquee adds those IDs to the current selection. Selection order
+keeps one primary widget for existing contextual controls, while all selected
+widgets receive visible frames.
+
+The supported batch transform contract is deliberately narrow and consistent
+across Text, Shape, and Picture widgets: dragging moves every selected widget
+by the same delta; holding Shift fixes the gesture to the first dominant
+horizontal or vertical axis; Alt-drag creates copies; and Alt+Shift-drag creates
+copies along that axis. The copied set is rendered transiently while dragging,
+then persists through one expected-version command batch: each copy receives a
+fresh client ID, a stack position above the existing page, and its active-layout
+position. `Backspace` and `Delete` issue typed `delete-widget` commands for the
+whole selected set. Arrow/Shift+Arrow also move the set in one batch. Editable
+inputs and WYSIWYG text retain their native keyboard behavior and never trigger
+widget deletion. A pending delete holds the same local Canvas mutation guard as
+drag and duplicate gestures, so repeated keyboard presses cannot enqueue a
+second stale delete batch.
+
+The App validates `delete-widget` at its TypeBox boundary and the document
+model rejects unknown widget IDs before producing a new draft. The Studio FIFO
+write queue remains the sole persistence boundary, so a multi-move, duplicate,
+or delete cannot partially commit against a stale version. Current intentional
+boundary: batch resize, rotation, grouping, locks, alignment, layer-order
+changes, copy/paste, and undo/redo remain later work; the selection frame
+exposes resize/rotate controls only when exactly one widget is selected.
+
+Compatible selections also batch their type-specific settings: all-Text
+selections share typography, alignment, sizing, rotation, and flip changes;
+all-Shape selections share fill, corner radius, and rectangle/ellipse changes;
+and all-Picture selections share fit and focal point. The primary widget is
+only the value source for the visible control. Text content, Picture source and
+accessibility metadata, and generic geometry remain intentionally individual,
+so a batch style edit cannot overwrite authored content or stack widgets on top
+of each other.
+
+**Proof requirements:** pure geometry tests cover axis locking and inclusive
+rotated-bound marquee overlap; document-model tests cover targeted deletion
+and unknown-ID rejection plus compatible style batches; browser proof exercises
+marquee selection, shared Shape and Text settings, multi-object Shift movement,
+Alt duplication, and both deletion keys without breaking text editing or
+preview/published rendering.
 
 ### 6.3 Implementation increment — authorable text, shape, and self-hosted typography
 
@@ -1695,8 +1749,10 @@ than reimplemented by individual Text, Shape, Picture, or future widget panels.
   outside Canvas text controls clears selection. The centered page box is a
   designer guide only, not a widget crop. Canvas computes a scrollable work
   area from the rotated visual bounds of every object, including symmetric
-  horizontal access, so designers can reach objects on any side of the page
-  box. Preview and public Viewer instead use the page box (or an unscrollable
+  horizontal and lower access, so designers can reach objects beside or below
+  the page box. Upper overflow never creates an above-page scroll range: a
+  tall page box is flush with the Canvas top edge at scroll origin. Preview and
+  public Viewer instead use the page box (or an unscrollable
   viewport when it is shorter) as their document-scroll boundary: widgets can
   still paint outside the box if that area is physically visible, but they never
   expand viewer scrolling. A page box that fits the viewport is centered on both

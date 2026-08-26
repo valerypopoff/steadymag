@@ -71,6 +71,11 @@ const CreateWidgetCommandBody = Type.Object({
   pageId: Type.String({ minLength: 1 }),
   widget: WidgetSchema
 });
+const DeleteWidgetCommandBody = Type.Object({
+  kind: Type.Literal("delete-widget"),
+  pageId: Type.String({ minLength: 1 }),
+  widgetId: Type.String({ minLength: 1 })
+});
 const CreatePageCommandBody = Type.Object({
   kind: Type.Literal("create-page"),
   page: PageSchema
@@ -170,6 +175,7 @@ const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
   commands: Type.Array(Type.Union([
     CreateWidgetCommandBody,
+    DeleteWidgetCommandBody,
     CreatePageCommandBody,
     SetPageDetailsCommandBody,
     DuplicatePageCommandBody,

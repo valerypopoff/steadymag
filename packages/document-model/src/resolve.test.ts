@@ -138,6 +138,44 @@ describe("project document resolution", () => {
     });
   });
 
+  it("applies a compatible style batch to every target widget", () => {
+    const document = createDocument();
+    const result = applyCommands(document, [
+      {
+        kind: "set-widget-style",
+        pageId: "page-index",
+        widgetId: "home-field",
+        patch: { type: "shape", fill: "#123456", borderRadius: 24 }
+      },
+      {
+        kind: "set-widget-style",
+        pageId: "page-index",
+        widgetId: "home-orb",
+        patch: { type: "shape", fill: "#123456", borderRadius: 24 }
+      }
+    ]);
+
+    const shapes = result.pages[0]!.widgets.filter((widget) => widget.id === "home-field" || widget.id === "home-orb");
+    expect(shapes).toHaveLength(2);
+    expect(shapes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "shape", style: expect.objectContaining({ fill: "#123456", borderRadius: 24 }) }),
+      expect.objectContaining({ type: "shape", style: expect.objectContaining({ fill: "#123456", borderRadius: 24 }) })
+    ]));
+  });
+
+  it("deletes only the requested widget and rejects an unknown widget", () => {
+    const document = createDocument();
+    const source = document.pages[0]!;
+    const [first, second] = source.widgets;
+    if (!first || !second) throw new Error("Fixture requires two widgets");
+
+    const deleted = applyCommands(document, [{ kind: "delete-widget", pageId: source.id, widgetId: first.id }]);
+
+    expect(deleted.pages[0]!.widgets.map((widget) => widget.id)).toEqual(source.widgets.slice(1).map((widget) => widget.id));
+    expect(() => applyCommands(document, [{ kind: "delete-widget", pageId: source.id, widgetId: "missing-widget" }]))
+      .toThrow(new DocumentValidationError("Unknown widget id: missing-widget"));
+  });
+
   it("rejects duplicate widget creation and unsupported local typography", () => {
     const document = createDocument();
     const duplicate = structuredClone(document.pages[0]!.widgets[0]!);

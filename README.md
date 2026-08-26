@@ -57,6 +57,8 @@ ownership on unmount.
 
 The editor keeps the design canvas dominant and exposes floating Pages,
 Devices, Layers, Widgets, Inspector, project settings, and Preview controls.
+It opens a project with no floating panel, so a reload returns directly to the
+Canvas; each panel opens only through its dock control.
 The left dock deliberately uses drawn page, desktop-device, stacked-layer, and
 add-widget marks rather than text glyphs, with the compact rounded gray strip
 and circular home control proportioned to the Readymag reference controls.
@@ -72,8 +74,9 @@ tab. The Canvas is
 intentionally fixed at an actual **100%** scale with no zoom controller or
 visible project/draft-status chrome; draft notices remain available to assistive
 technology and automated checks. The working controls are backed by the
-existing document/API contract: select, drag, eight-handle resize, rotate,
-Arrow/Shift+Arrow nudge, Desktop/Mobile
+existing document/API contract: select one or many widgets, marquee-select,
+drag, Shift-constrained drag, Alt-drag copy, eight-handle resize, rotate,
+Arrow/Shift+Arrow nudge, Backspace/Delete, Desktop/Mobile
 geometry, Text/Rectangle/Ellipse/Picture creation and inspection, local image
 upload, Preview, and immutable Publish. The Pages and Layers panels currently
 provide the first complete ordered-page loop: add a blank page, edit its visible
@@ -91,8 +94,10 @@ actual page-box width for the active layout; columns/gutter/margin/row step and
 grid columns/row size are persisted page settings. The page box is a centered
 designer guide, not a widget crop: widgets may intentionally extend beyond it.
 Canvas calculates a scrollable work area from the rotated visual bounds of all
-widgets, with reachable space on every side, so an editor can reach and
-manipulate every object. Preview and public Viewer keep the page box as their
+widgets, with reachable horizontal and lower space so an editor can reach and
+manipulate objects beside or below the guide. Upper overflow deliberately does
+not create a pre-page scroll range: at scroll origin, a tall page box is flush
+with the Canvas top edge. Preview and public Viewer keep the page box as their
 scroll boundary: an outside widget may paint when it is already in the physical
 viewport, but it never enlarges the document's horizontal or vertical scroll
 range. A page box no taller than the viewport therefore has no document scroll
@@ -121,8 +126,8 @@ governed by the typed document renderer and the selected page/layout.
 
 It intentionally does **not** yet include project rename/duplicate/archive/
 trash, collection rename/delete, search, captured thumbnail jobs, nested page
-hierarchy or link-repair UI, layer z-order controls, multi-selection,
-widget-edge/ruler snapping, arbitrary draggable guides, visual
+hierarchy or link-repair UI, layer z-order controls, widget-edge/ruler
+snapping, arbitrary draggable guides, visual
 cropping, custom-font uploads, animation, embeds, domains, teams, static export,
 or media deletion.
 
@@ -247,8 +252,10 @@ document adds its own page reset. Stored rotation is canonicalized to
 
 Canvas work-area sizing is a pure geometry step: it unions the page box with
 the axis-aligned visual bounds of every rotated widget before applying the
-current zoom. It therefore remains deterministic and independent of React or
-browser layout measurement; DOM measurement is used only for auto-height text.
+current zoom, then exposes horizontal and lower (but not upper) overflow to the
+editor scroll range. It therefore remains deterministic and independent of
+React or browser layout measurement; DOM measurement is used only for
+auto-height text.
 
 All local mutations run through one FIFO write boundary. A short burst of
 completed inspector actions is queued in order and each command uses the latest
@@ -261,19 +268,48 @@ The App validates every command at the HTTP boundary. A partial command must
 include at least one actual editable field beyond its discriminator and routing
 fields, so empty style or picture-content updates cannot enter the write queue.
 
-Each pointer gesture snapshots one widget geometry, renders transient movement
-locally, and submits one expected-version `set-geometry` command only on a
-changed pointer-up. Pointer capture begins on the handle, while stable
-window-level Pointer Event listeners complete the active gesture so a selection
-render cannot drop move/up events. Escape or `pointercancel` discards the
-transient geometry without saving. A failed write reloads the authoritative
-draft instead of retrying a stale gesture. Studio serializes local
+Each pointer gesture snapshots the selected widget geometries, renders
+transient movement locally, and submits one expected-version batch of
+`set-geometry` commands only on a changed pointer-up. Pointer capture begins on
+the handle, while stable window-level Pointer Event listeners complete the
+active gesture so a selection render cannot drop move/up events. Escape or
+`pointercancel` discards transient geometry without saving. A failed write
+reloads the authoritative draft instead of retrying a stale gesture. Studio serializes local
 draft-changing requests so a rapid click, keypress, or publish action cannot
-send a second command against an outdated version. Desktop writes update base
+send a second command against an outdated version. Those window-level handlers
+resolve the live page, selection callback, and snap settings through refs, so a
+page change cannot complete or constrain a gesture against an earlier render.
+Desktop writes update base
 geometry; Mobile writes remain sparse overrides.
 
-The current Canvas is intentionally single-selection only. The floating Widgets
-panel creates Text, Rectangle, and Ellipse widgets at the artboard centre with
+Canvas selection is ephemeral Studio UI state, never document data. A plain
+drag on blank Canvas workspace—even outside the page box—creates a marquee and
+selects every widget whose rotated visual bounds overlap it, including edge
+contact; Shift adds marquee results to the current selection. The page box is
+only a layout guide and Canvas focus never adds a selection border to it.
+Shift-dragging one or many selected widgets locks their first
+dominant axis for the entire gesture. Alt-drag duplicates the selected widgets;
+Alt+Shift-drag performs the same duplicate along that locked axis. The duplicate
+is previewed during the gesture, receives fresh client IDs and higher stack
+positions, and is created plus positioned through one atomic command batch.
+Backspace and Delete remove every selected widget through typed
+`delete-widget` commands. Text editing fields and all other editable targets
+retain their native deletion behavior. Multi-selections intentionally expose
+move/copy/delete and keyboard nudge only; resize/rotation continue to require
+one selected widget so their transform affordances stay unambiguous. Canvas
+holds a local mutation guard while a delete batch is pending, so a repeated
+Backspace/Delete press cannot enqueue a stale second deletion.
+
+Contextual type settings are a compatible-selection operation: when every
+selected widget has the same type, its visible style controls write the chosen
+value to every selected widget through one expected-version command batch. That
+includes Text typography, alignment, sizing, and its rotate/flip controls;
+Shape fill, radius, and shape; and Picture fit/focal point. The primary widget
+supplies the displayed current value. Text content, Picture source/alt text,
+and generic x/y/size geometry remain single-widget operations because applying
+those values blindly would overwrite authored content or collapse a layout.
+
+The floating Widgets panel creates Text, Rectangle, and Ellipse widgets at the artboard centre with
 a small deterministic cascade and a z-index above the existing page. Each
 saved creation is selected and scrolled into view, so adding Text remains
 visible even when the artboard is taller than the editor viewport. Its Image
@@ -300,9 +336,12 @@ pointer drag with the standard north/south-resize cursor. Shape
 controls edit rectangle/ellipse, fill, and corner radius. Shared
 text and style values do not gain Mobile overrides in this increment—only
 geometry does. Candidate/alignment snapping, arbitrary draggable guides,
-multi-select, groups, locking, z-order controls, delete, and duplicate are the
-next transform-layer increment rather
-than hidden behavior in this foundation.
+groups, locking, and z-order controls remain distinct future transform-layer
+increments rather than hidden behavior in this foundation.
+
+Browser regression coverage exercises shared Shape and Text settings across
+marquee-selected compatible widgets, including Text rotation, so a later change
+cannot silently fall back to updating only the primary selection.
 
 **Selected-widget control continuity is a general editor rule.** Once any
 widget's contextual settings are open, a click, drag, rotation, or resize on

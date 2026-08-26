@@ -33,6 +33,8 @@ export interface CanvasWorkArea {
   stageTop: number;
 }
 
+export type DragAxis = "horizontal" | "vertical";
+
 const CANVAS_WORKSPACE_GUTTER = 64;
 const CANVAS_WORKSPACE_BOTTOM_GUTTER = 96;
 
@@ -64,6 +66,45 @@ export const moveGeometry = (
   x: roundCanvasValue(initial.x + current.x - start.x),
   y: roundCanvasValue(initial.y + current.y - start.y)
 });
+
+/**
+ * Keeps a Shift-constrained move on the dominant axis selected by its first
+ * constrained pointer sample. Returning the axis lets a gesture retain that
+ * decision while the pointer later crosses the diagonal.
+ */
+export const constrainPointToAxis = (
+  start: CanvasPoint,
+  current: CanvasPoint,
+  axis?: DragAxis
+): { point: CanvasPoint; axis: DragAxis } => {
+  const resolvedAxis = axis ?? (Math.abs(current.x - start.x) >= Math.abs(current.y - start.y)
+    ? "horizontal"
+    : "vertical");
+  return {
+    axis: resolvedAxis,
+    point: resolvedAxis === "horizontal"
+      ? { x: current.x, y: start.y }
+      : { x: start.x, y: current.y }
+  };
+};
+
+/** Returns the normalized canvas-space rectangle swept out by a marquee drag. */
+export const canvasBoundsFromPoints = (start: CanvasPoint, current: CanvasPoint): CanvasBounds =>
+  boundsFromEdges(
+    Math.min(start.x, current.x),
+    Math.min(start.y, current.y),
+    Math.max(start.x, current.x),
+    Math.max(start.y, current.y)
+  );
+
+/**
+ * Marquee selection is inclusive: any contact between the selection rectangle
+ * and a widget's rotated visual bounds selects that widget. Edge contact counts
+ * as overlap so a designer does not need to enclose the object fully.
+ */
+export const boundsOverlap = (candidate: CanvasBounds, marquee: CanvasBounds): boolean =>
+  candidate.left <= marquee.right && candidate.right >= marquee.left &&
+  candidate.top <= marquee.bottom && candidate.bottom >= marquee.top;
 
 export const resizeGeometry = (
   initial: Geometry,
@@ -138,7 +179,8 @@ export const visualBoundsForGeometry = (
 
 /**
  * The page box is always part of the Canvas work area. Every visible widget is
- * then unioned into it so the editor can scroll to objects outside that guide.
+ * then unioned into it so work-area sizing can apply its directional overflow
+ * policy consistently.
  */
 export const canvasContentBounds = (
   canvas: Pick<Canvas, "width" | "minHeight">,
@@ -150,9 +192,11 @@ export const canvasContentBounds = (
 
 /**
  * Maps world-space visual content bounds to the scrollable Canvas work area.
- * The page box remains the stage, with reachable space around any object that
- * extends past it. The lower gutter is intentionally larger so the page-height
- * control stays accessible above the editor dock.
+ * The page box remains the stage. Horizontal and lower overflow remain
+ * reachable for editing, but upper overflow must never push the stage down:
+ * at scroll origin the top of a tall page box stays flush with Canvas. The
+ * lower gutter is intentionally larger so the page-height control stays
+ * accessible above the editor dock.
  */
 export const canvasWorkAreaFor = (
   canvas: Pick<Canvas, "width" | "minHeight">,
@@ -163,17 +207,15 @@ export const canvasWorkAreaFor = (
   const canvasWidth = canvas.width * zoom;
   const canvasHeight = canvas.minHeight * zoom;
   const leftOverflow = Math.max(0, -bounds.left * zoom);
-  const topOverflow = Math.max(0, -bounds.top * zoom);
   const rightOverflow = Math.max(0, (bounds.right - canvas.width) * zoom);
   const bottomOverflow = Math.max(0, (bounds.bottom - canvas.minHeight) * zoom);
   const leftRoom = leftOverflow + (leftOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
-  const topRoom = topOverflow + (topOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
   const rightRoom = rightOverflow + (rightOverflow > 0 ? CANVAS_WORKSPACE_GUTTER : 0);
   const bottomRoom = bottomOverflow + (bottomOverflow > 0 ? CANVAS_WORKSPACE_BOTTOM_GUTTER : 0);
   const desiredStageLeft = Math.max(0, (viewport.width - canvasWidth) / 2);
   const desiredStageTop = Math.max(0, (viewport.height - canvasHeight) / 2);
   const stageLeft = Math.max(desiredStageLeft, leftRoom);
-  const stageTop = Math.max(desiredStageTop, topRoom);
+  const stageTop = desiredStageTop;
 
   return {
     stageLeft,

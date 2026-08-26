@@ -30,13 +30,18 @@ import {
 
 import {
   canvasContentBounds,
+  canvasBoundsFromPoints,
   canvasPointFromClient,
   canvasWorkAreaFor,
+  boundsOverlap,
+  constrainPointToAxis,
   geometryPatchFrom,
   hasGeometryPatch,
   moveGeometry,
   resizeGeometry,
   rotateGeometry,
+  visualBoundsForGeometry,
+  type DragAxis,
   type CanvasPoint,
   type ResizeHandle
 } from "./canvas-geometry.js";
@@ -47,11 +52,13 @@ export interface CanvasEditorProps {
   videoUrlFor: VideoUrlFor;
   page: ResolvedPage;
   revealWidgetId: string | null;
-  selectedWidgetId: string | null;
+  selectedWidgetIds: readonly string[];
   zoom: number;
   disabled: boolean;
-  onSelect: (widgetId: string | null) => void;
-  onCommit: (input: GeometryCommit) => Promise<boolean>;
+  onSelectionChange: (widgetIds: readonly string[]) => void;
+  onCommit: (input: readonly GeometryCommit[]) => Promise<boolean>;
+  onDelete: (input: { pageId: string; widgetIds: readonly string[] }) => Promise<boolean>;
+  onDuplicate: (input: DuplicateCommit) => Promise<readonly string[] | null>;
   onLayoutCommit: (input: LayoutCommit) => Promise<boolean>;
   onTextCommit: (input: TextCommit) => Promise<boolean>;
 }
@@ -61,6 +68,12 @@ interface GeometryCommit {
   layout: LayoutName;
   widgetId: string;
   patch: GeometryPatch;
+}
+
+interface DuplicateCommit {
+  pageId: string;
+  layout: LayoutName;
+  geometries: Readonly<Record<string, Geometry>>;
 }
 
 interface LayoutCommit {
@@ -107,19 +120,28 @@ interface LayoutGesture {
 interface GeometryTarget {
   pageId: string;
   layout: LayoutName;
-  widgetId: string;
 }
 
 interface Gesture extends GeometryTarget {
   pointerId: number;
-  initial: Geometry;
+  widgetIds: readonly string[];
+  initial: Readonly<Record<string, Geometry>>;
   start: CanvasPoint;
   mode: { kind: "move" } | { kind: "resize"; handle: ResizeHandle } | { kind: "rotate" };
+  duplicate: boolean;
+  constrainAxis?: DragAxis;
 }
 
 interface TransientGeometry {
-  widgetId: string;
-  geometry: Geometry;
+  geometries: Readonly<Record<string, Geometry>>;
+  duplicate: boolean;
+}
+
+interface MarqueeGesture {
+  pointerId: number;
+  start: CanvasPoint;
+  initialWidgetIds: readonly string[];
+  current?: CanvasPoint;
 }
 
 const resizeHandles: readonly ResizeHandle[] = [
@@ -132,11 +154,13 @@ export const CanvasEditor = ({
   videoUrlFor,
   page,
   revealWidgetId,
-  selectedWidgetId,
+  selectedWidgetIds,
   zoom,
   disabled,
-  onSelect,
+  onSelectionChange,
   onCommit,
+  onDelete,
+  onDuplicate,
   onLayoutCommit,
   onTextCommit
 }: CanvasEditorProps): ReactElement => {
@@ -147,6 +171,7 @@ export const CanvasEditor = ({
   const layoutAutoScrollFrameRef = useRef<number | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const layoutGestureRef = useRef<LayoutGesture | null>(null);
+  const marqueeRef = useRef<MarqueeGesture | null>(null);
   const transientRef = useRef<TransientGeometry | null>(null);
   const lastRevealedWidgetIdRef = useRef<string | null>(null);
   const heightControlHideTimerRef = useRef<number | null>(null);
@@ -154,7 +179,11 @@ export const CanvasEditor = ({
   const heightControlEditingRef = useRef(false);
   const discardHeightInputRef = useRef(false);
   const zoomRef = useRef(zoom);
+  const pageRef = useRef(page);
+  const displayedGeometryRef = useRef<(widget: ResolvedWidget) => Geometry>((widget) => widget.geometry);
+  const onSelectionChangeRef = useRef(onSelectionChange);
   const onCommitRef = useRef(onCommit);
+  const onDuplicateRef = useRef(onDuplicate);
   const onLayoutCommitRef = useRef(onLayoutCommit);
   const onTextCommitRef = useRef(onTextCommit);
   const textEditTargetRef = useRef<TextEditTarget | null>(null);
@@ -164,6 +193,7 @@ export const CanvasEditor = ({
   const commitInFlightRef = useRef(false);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [transient, setTransient] = useState<TransientGeometry | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeGesture | null>(null);
   const [transientHeight, setTransientHeight] = useState<number | null>(null);
   const [heightControlVisible, setHeightControlVisible] = useState(false);
   const [isHeightInputEditing, setIsHeightInputEditing] = useState(false);
@@ -176,21 +206,34 @@ export const CanvasEditor = ({
   const [transientText, setTransientText] = useState<TransientText | null>(null);
 
   onCommitRef.current = onCommit;
+  onDuplicateRef.current = onDuplicate;
   onLayoutCommitRef.current = onLayoutCommit;
   onTextCommitRef.current = onTextCommit;
+  pageRef.current = page;
+  onSelectionChangeRef.current = onSelectionChange;
 
-  const renderedPage = useMemo(() => ({
-    ...page,
-    canvas: transientHeight === null ? page.canvas : { ...page.canvas, minHeight: transientHeight },
-    widgets: page.widgets.map((widget) => {
-      const withGeometry = transient?.widgetId === widget.id
-        ? { ...widget, geometry: transient.geometry }
+  const renderedPage = useMemo<ResolvedPage>(() => {
+    const originalWidgets = page.widgets.map((widget) => {
+      const withGeometry = !transient?.duplicate && transient?.geometries[widget.id]
+        ? { ...widget, geometry: transient.geometries[widget.id]! }
         : widget;
       return transientText?.widgetId === widget.id && withGeometry.type === "text"
         ? { ...withGeometry, content: { ...withGeometry.content, text: transientText.text } }
         : withGeometry;
-    })
-  }), [page, transient, transientHeight, transientText]);
+    });
+    const duplicateWidgets = transient?.duplicate
+      ? page.widgets.flatMap((widget) => {
+        const geometry = transient.geometries[widget.id];
+        return geometry ? [{ ...widget, id: transientCopyId(widget.id), geometry }] : [];
+      })
+      : [];
+
+    return {
+      ...page,
+      canvas: transientHeight === null ? page.canvas : { ...page.canvas, minHeight: transientHeight },
+      widgets: [...originalWidgets, ...duplicateWidgets]
+    };
+  }, [page, transient, transientHeight, transientText]);
   const effectiveZoom = page.guides.scaleLayout
     ? layoutScaleFor(renderedPage.canvas, page.guides, availableCanvasSize)
     : zoom;
@@ -198,12 +241,15 @@ export const CanvasEditor = ({
   const displayedGeometry = (widget: ResolvedWidget): Geometry => widget.type === "text" && widget.style.sizing !== "fixed"
     ? { ...widget.geometry, height: textHeights[widget.id] ?? widget.geometry.height }
     : widget.geometry;
+  displayedGeometryRef.current = displayedGeometry;
   const contentBounds = useMemo(() => canvasContentBounds(
     renderedPage.canvas,
     renderedPage.widgets.map(displayedGeometry)
   ), [renderedPage.canvas, renderedPage.widgets, textHeights]);
   const workArea = canvasWorkAreaFor(renderedPage.canvas, contentBounds, effectiveZoom, availableCanvasSize);
-  const selectedWidget = renderedPage.widgets.find((widget) => widget.id === selectedWidgetId) ?? null;
+  const selectedWidgetId = selectedWidgetIds.at(-1) ?? null;
+  const selectedWidgets = page.widgets.filter((widget) => selectedWidgetIds.includes(widget.id));
+  const selectedWidget = selectedWidgets.find((widget) => widget.id === selectedWidgetId) ?? null;
 
   useLayoutEffect(() => {
     const shell = stageRef.current?.closest(".canvas-editor-shell") as HTMLElement | null;
@@ -392,19 +438,28 @@ export const CanvasEditor = ({
     });
   };
 
-  const commitGeometry = async (target: GeometryTarget, initial: Geometry, current: Geometry): Promise<void> => {
+  const commitGeometries = async (
+    target: Pick<Gesture, "pageId" | "layout" | "widgetIds" | "initial">,
+    current: Readonly<Record<string, Geometry>>
+  ): Promise<void> => {
     if (commitInFlightRef.current) return;
-    const patch = geometryPatchFrom(initial, current);
-    if (!hasGeometryPatch(patch)) {
+    const commits = target.widgetIds.flatMap((widgetId) => {
+      const initial = target.initial[widgetId];
+      const geometry = current[widgetId];
+      if (!initial || !geometry) return [];
+      const patch = geometryPatchFrom(initial, geometry);
+      return hasGeometryPatch(patch) ? [{ pageId: target.pageId, layout: target.layout, widgetId, patch }] : [];
+    });
+    if (commits.length === 0) {
       setTransientGeometry(null);
       return;
     }
 
     commitInFlightRef.current = true;
     setIsCommitting(true);
-    setTransientGeometry({ widgetId: target.widgetId, geometry: current });
+    setTransientGeometry({ geometries: current, duplicate: false });
     try {
-      await onCommitRef.current({ ...target, patch });
+      await onCommitRef.current(commits);
     } finally {
       commitInFlightRef.current = false;
       setIsCommitting(false);
@@ -420,20 +475,30 @@ export const CanvasEditor = ({
     if (disabled || commitInFlightRef.current || gestureRef.current) return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
+    const widgetIds = selectionForPointer(selectedWidgetIds, widget.id, event.shiftKey);
+    const selected = page.widgets.filter((candidate) => widgetIds.includes(candidate.id));
+    if (selected.length === 0) return;
+    // Resize and rotation have an unambiguous single-object frame. A multi-
+    // selection remains movable and copyable, but does not expose misleading
+    // per-object transform handles.
+    if (mode.kind !== "move" && selected.length !== 1) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     overlayRef.current?.focus();
-    onSelect(widget.id);
-    setTransientGeometry({ widgetId: widget.id, geometry: widget.geometry });
+    onSelectionChange(widgetIds);
+    const initial = Object.fromEntries(selected.map((candidate) => [candidate.id, displayedGeometry(candidate)]));
+    const duplicate = mode.kind === "move" && event.altKey;
+    setTransientGeometry({ geometries: initial, duplicate });
     setActiveGesture({
-      widgetId: widget.id,
       pageId: page.id,
       layout: page.layout,
+      widgetIds,
       pointerId: event.pointerId,
-      initial: widget.geometry,
+      initial,
       start: point,
-      mode
+      mode,
+      duplicate
     });
   };
 
@@ -451,7 +516,7 @@ export const CanvasEditor = ({
       clientX: event.clientX,
       clientY: event.clientY
     };
-    onSelect(widget.id);
+    onSelectionChange([widget.id]);
     setEditingTextWidgetId(widget.id);
   };
 
@@ -507,21 +572,37 @@ export const CanvasEditor = ({
       else stopLayoutAutoScroll();
       return;
     }
+    const marqueeGesture = marqueeRef.current;
+    if (marqueeGesture?.pointerId === event.pointerId) {
+      event.preventDefault();
+      const point = getCanvasPoint(event.clientX, event.clientY);
+      if (!point) return;
+      setMarquee({ ...marqueeGesture, current: point });
+      return;
+    }
     const active = gestureRef.current;
     if (!active || active.pointerId !== event.pointerId) return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
     event.preventDefault();
 
-    const next = active.mode.kind === "move"
-      ? moveGeometry(active.initial, active.start, point)
-      : active.mode.kind === "resize"
-        ? resizeGeometry(active.initial, active.mode.handle, active.start, point)
-        : rotateGeometry(active.initial, active.start, point);
-    transientRef.current = {
-      widgetId: active.widgetId,
-      geometry: page.guides.snap ? snapGeometryToGrid(next, page) : next
-    };
+    const constrained = active.mode.kind === "move" && event.shiftKey
+      ? constrainPointToAxis(active.start, point, active.constrainAxis)
+      : null;
+    if (constrained) active.constrainAxis = constrained.axis;
+    const current = constrained?.point ?? point;
+    const activePage = pageRef.current;
+    const geometries = Object.fromEntries(active.widgetIds.flatMap((widgetId) => {
+      const initial = active.initial[widgetId];
+      if (!initial) return [];
+      const next = active.mode.kind === "move"
+        ? moveGeometry(initial, active.start, current)
+        : active.mode.kind === "resize"
+          ? resizeGeometry(initial, active.mode.handle, active.start, current)
+          : rotateGeometry(initial, active.start, current);
+      return [[widgetId, activePage.guides.snap ? snapGeometryToGrid(next, activePage) : next]];
+    }));
+    transientRef.current = { geometries, duplicate: active.duplicate };
 
     if (frameRef.current === null) {
       frameRef.current = requestAnimationFrame(() => {
@@ -559,18 +640,43 @@ export const CanvasEditor = ({
       scheduleHeightControlHide();
       return;
     }
+    const marqueeGesture = marqueeRef.current;
+    if (marqueeGesture?.pointerId === event.pointerId) {
+      marqueeRef.current = null;
+      const point = getCanvasPoint(event.clientX, event.clientY);
+      setMarquee(null);
+      if (!point) return;
+      const bounds = canvasBoundsFromPoints(marqueeGesture.start, point);
+      const selected = pageRef.current.widgets
+        .filter((widget) => boundsOverlap(visualBoundsForGeometry(displayedGeometryRef.current(widget)), bounds))
+        .map((widget) => widget.id);
+      onSelectionChangeRef.current(marqueeGesture.initialWidgetIds.length > 0
+        ? uniqueWidgetIds([...marqueeGesture.initialWidgetIds, ...selected])
+        : selected);
+      return;
+    }
     const active = gestureRef.current;
     if (!active || active.pointerId !== event.pointerId) return;
-    const current = transientRef.current?.widgetId === active.widgetId
-      ? transientRef.current.geometry
-      : active.initial;
+    const current = transientRef.current?.geometries ?? active.initial;
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
       setTransient(transientRef.current);
     }
     setActiveGesture(null);
-    void commitGeometry(active, active.initial, current);
+    if (active.duplicate) {
+      commitInFlightRef.current = true;
+      setIsCommitting(true);
+      void onDuplicateRef.current({ pageId: active.pageId, layout: active.layout, geometries: current }).then((widgetIds) => {
+        if (widgetIds) onSelectionChangeRef.current(widgetIds);
+      }).finally(() => {
+        commitInFlightRef.current = false;
+        setIsCommitting(false);
+        setTransientGeometry(null);
+      });
+      return;
+    }
+    void commitGeometries(active, current);
   };
 
   const handlePointerCancel = (event: globalThis.PointerEvent): void => {
@@ -582,16 +688,34 @@ export const CanvasEditor = ({
       scheduleHeightControlHide();
       return;
     }
+    if (marqueeRef.current?.pointerId === event.pointerId) {
+      marqueeRef.current = null;
+      setMarquee(null);
+      return;
+    }
     if (gestureRef.current?.pointerId === event.pointerId) {
       clearGesture();
     }
   };
 
+  const beginMarquee = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (disabled || commitInFlightRef.current || gestureRef.current || layoutGestureRef.current || marqueeRef.current) return;
+    const point = getCanvasPoint(event.clientX, event.clientY);
+    if (!point) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const initialWidgetIds = event.shiftKey ? selectedWidgetIds : [];
+    marqueeRef.current = { pointerId: event.pointerId, start: point, initialWidgetIds };
+    setMarquee(marqueeRef.current);
+    overlayRef.current?.focus();
+  };
+
   const handleOverlayPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.target === event.currentTarget && !gestureRef.current) {
-      onSelect(null);
-      overlayRef.current?.focus();
-    }
+    if (event.target === event.currentTarget) beginMarquee(event);
+  };
+
+  const handleWorkAreaPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.target === event.currentTarget) beginMarquee(event);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -603,24 +727,45 @@ export const CanvasEditor = ({
       setIsLayoutHeightDragging(false);
       setTransientHeight(null);
       setHeightInputEditing(false);
+      marqueeRef.current = null;
+      setMarquee(null);
       clearGesture();
       return;
     }
 
-    if (gestureRef.current || !selectedWidget) return;
+    if (event.key === "Backspace" || event.key === "Delete") {
+      if (gestureRef.current || selectedWidgetIds.length === 0) return;
+      event.preventDefault();
+      // Treat deletion like any other Canvas mutation. Without this local
+      // guard a quick repeated keypress could enqueue a second stale delete
+      // batch before the authoritative draft has removed the first set.
+      commitInFlightRef.current = true;
+      setIsCommitting(true);
+      void onDelete({ pageId: page.id, widgetIds: selectedWidgetIds })
+        .then((deleted) => {
+          if (deleted) onSelectionChange([]);
+        })
+        .finally(() => {
+          commitInFlightRef.current = false;
+          setIsCommitting(false);
+        });
+      return;
+    }
+
+    if (gestureRef.current || selectedWidgets.length === 0) return;
 
     const increment = event.shiftKey ? 10 : 1;
     const delta = keyDelta(event.key, increment);
     if (!delta) return;
     event.preventDefault();
-    void commitGeometry({ pageId: page.id, layout: page.layout, widgetId: selectedWidget.id }, selectedWidget.geometry, {
-      ...selectedWidget.geometry,
-      x: selectedWidget.geometry.x + delta.x,
-      y: selectedWidget.geometry.y + delta.y
-    });
+    const initial = Object.fromEntries(selectedWidgets.map((widget) => [widget.id, displayedGeometry(widget)]));
+    const current = Object.fromEntries(selectedWidgets.map((widget) => {
+      const geometry = initial[widget.id]!;
+      return [widget.id, { ...geometry, x: geometry.x + delta.x, y: geometry.y + delta.y }];
+    }));
+    void commitGeometries({ pageId: page.id, layout: page.layout, widgetIds: selectedWidgetIds, initial }, current);
   };
 
-  const selectedGeometry = selectedWidget ? displayedGeometry(selectedWidget) : null;
   const selectedResizeHandles = selectedWidget?.type === "text" && selectedWidget.style.sizing !== "fixed"
     ? resizeHandles.filter((handle) => handle === "east" || handle === "west")
     : resizeHandles;
@@ -725,6 +870,7 @@ export const CanvasEditor = ({
         <div
           className="canvas-editor-workarea"
           data-canvas-workarea="true"
+          onPointerDown={handleWorkAreaPointerDown}
           style={{
             width: `${workArea.width}px`,
             height: `${workArea.height}px`
@@ -770,9 +916,10 @@ export const CanvasEditor = ({
                 tabIndex={0}
               >
                 {renderedPage.widgets.map((widget) => (
+                  !widget.id.startsWith("canvas-transient-copy-") &&
                   <button
                     aria-label={`Select ${widget.name}`}
-                    aria-pressed={selectedWidgetId === widget.id}
+                    aria-pressed={selectedWidgetIds.includes(widget.id)}
                     className="canvas-widget-hit-target"
                     data-canvas-flip-x={widget.geometry.flipX ? "true" : "false"}
                     data-canvas-flip-y={widget.geometry.flipY ? "true" : "false"}
@@ -785,16 +932,26 @@ export const CanvasEditor = ({
                     type="button"
                   />
                 ))}
-                {selectedWidget && (
+                {marquee?.current && (
                   <div
-                    aria-label={`${selectedWidget.name} selection`}
-                    className={`canvas-selection-frame${selectedWidget.type === "text" ? " is-text" : ""}`}
-                    data-selected-widget-id={selectedWidget.id}
+                    aria-hidden="true"
+                    className="canvas-marquee-selection"
+                    style={marqueeStyle(canvasBoundsFromPoints(marquee.start, marquee.current))}
+                  />
+                )}
+                {selectedWidgets.map((widget) => {
+                  const geometry = transient?.geometries[widget.id] ?? displayedGeometry(widget);
+                  const isPrimary = selectedWidgetId === widget.id;
+                  return <div
+                    aria-label={`${widget.name} selection`}
+                    className={`canvas-selection-frame${widget.type === "text" ? " is-text" : ""}${isPrimary ? " is-primary" : ""}`}
+                    data-selected-widget-id={widget.id}
+                    key={widget.id}
                     role="group"
-                    style={boxStyle(selectedGeometry!)}
+                    style={boxStyle(geometry)}
                   >
-                    {page.guides.showSizes && <span aria-hidden="true" className="canvas-selection-size-readout">{Math.round(selectedGeometry!.width)} × {Math.round(selectedGeometry!.height)}</span>}
-                    {selectedResizeHandles.map((handle) => (
+                    {isPrimary && page.guides.showSizes && <span aria-hidden="true" className="canvas-selection-size-readout">{Math.round(geometry.width)} × {Math.round(geometry.height)}</span>}
+                    {isPrimary && selectedWidgets.length === 1 && selectedWidget && selectedResizeHandles.map((handle) => (
                       <button
                         aria-label={`Resize ${selectedWidget.name} from ${handle.replace("-", " ")}`}
                         className={`canvas-resize-handle is-${handle}`}
@@ -804,15 +961,15 @@ export const CanvasEditor = ({
                         type="button"
                       />
                     ))}
-                    <button
+                    {isPrimary && selectedWidgets.length === 1 && selectedWidget && <button
                       aria-label={`Rotate ${selectedWidget.name}`}
                       className="canvas-rotate-handle"
                       disabled={disabled || isCommitting}
                       onPointerDown={(event) => beginGesture(event, selectedWidget, { kind: "rotate" })}
                       type="button"
-                    />
-                  </div>
-                )}
+                    />}
+                  </div>;
+                })}
               </div>
             </div>
             <div
@@ -944,6 +1101,27 @@ const boxStyle = (geometry: Geometry): CSSProperties => ({
   // visual reflection: a flipped frame would swap its east/west handles.
   transform: `rotate(${geometry.rotation}deg)`
 });
+
+const marqueeStyle = (bounds: ReturnType<typeof canvasBoundsFromPoints>): CSSProperties => ({
+  left: `${bounds.left}px`,
+  top: `${bounds.top}px`,
+  width: `${bounds.width}px`,
+  height: `${bounds.height}px`
+});
+
+const transientCopyId = (widgetId: string): string => `canvas-transient-copy-${widgetId}`;
+
+const uniqueWidgetIds = (widgetIds: readonly string[]): string[] => [...new Set(widgetIds)];
+
+const selectionForPointer = (
+  selectedWidgetIds: readonly string[],
+  widgetId: string,
+  additive: boolean
+): string[] => selectedWidgetIds.includes(widgetId)
+  ? [...selectedWidgetIds]
+  : additive
+    ? uniqueWidgetIds([...selectedWidgetIds, widgetId])
+    : [widgetId];
 
 const keyDelta = (key: string, increment: number): CanvasPoint | null => {
   if (key === "ArrowLeft") return { x: -increment, y: 0 };

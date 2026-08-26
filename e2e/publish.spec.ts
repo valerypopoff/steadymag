@@ -29,7 +29,8 @@ test("the workspace screen creates collections and opens new projects in the edi
   await projectDialog.getByRole("button", { name: "Create project" }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+$/);
-  await expect(page.getByRole("button", { name: "Pages" })).toHaveAttribute("aria-pressed", "true");
+  const pagesButton = page.getByRole("button", { name: "Pages" });
+  await expect(pagesButton).toHaveAttribute("aria-pressed", "false");
   const leftDock = page.locator(".editor-dock-left");
   await expect(leftDock).toHaveCSS("width", "224px");
   await expect(leftDock).toHaveCSS("height", "56px");
@@ -49,6 +50,7 @@ test("the workspace screen creates collections and opens new projects in the edi
   await expect(page.getByRole("button", { name: "Preview" }).locator(".editor-preview-icon circle")).toHaveCount(1);
   await expect(page.locator('[aria-label="Canvas zoom"]')).toHaveCount(0);
   await expect(page.locator(".editor-statusbar")).toHaveCount(0);
+  await pagesButton.click();
   await expectPanelToMatchDock(page, ".editor-dock-left", "Pages", "Pages");
   const pagesPanel = page.locator('aside[aria-label="Pages"]');
   await expect(pagesPanel.getByLabel("Page title for page 1")).toHaveValue("Home");
@@ -311,7 +313,7 @@ test("the page box remains an in-viewport guide while Preview and public pages o
   expect(publicTallMetrics.documentHeight).toBeGreaterThan(publicTallMetrics.viewportHeight);
 });
 
-test("Canvas reaches outside geometry without exporting it as Preview scrolling", async ({ page }) => {
+test("Canvas reaches horizontal/lower outside geometry without scrolling above the page box", async ({ page }) => {
   await signIn(page);
   const originalGeometry = await updateHomeTitleGeometry(page, "outside-page-box");
   try {
@@ -370,6 +372,28 @@ test("Canvas reaches outside geometry without exporting it as Preview scrolling"
     expect(previewMetrics.documentWidth).toBeLessThanOrEqual(previewMetrics.viewportWidth + 2);
     expect(previewMetrics.canvasBottom).toBeCloseTo(previewMetrics.viewportHeight, 0);
     expect(previewMetrics.objectTop).toBeGreaterThanOrEqual(previewMetrics.viewportHeight - 1);
+
+    await page.setViewportSize({ width: 1_200, height: 500 });
+    await updateHomeTitleGeometry(page, { ...originalGeometry, y: -320 });
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Pages" })).toBeVisible();
+    const upperOverflowMetrics = await page.locator(".canvas-editor-stage").evaluate((element) => {
+      const shell = element.closest<HTMLElement>(".canvas-editor-shell");
+      if (!shell) throw new Error("Canvas shell is missing.");
+      shell.scrollTop = 0;
+      const stageBounds = element.getBoundingClientRect();
+      const shellBounds = shell.getBoundingClientRect();
+      return {
+        shellScrollTop: shell.scrollTop,
+        shellHeight: shell.clientHeight,
+        shellTop: shellBounds.top,
+        stageHeight: stageBounds.height,
+        stageTop: stageBounds.top
+      };
+    });
+    expect(upperOverflowMetrics.stageHeight).toBeGreaterThan(upperOverflowMetrics.shellHeight);
+    expect(upperOverflowMetrics.shellScrollTop).toBe(0);
+    expect(Math.abs(upperOverflowMetrics.stageTop - upperOverflowMetrics.shellTop)).toBeLessThanOrEqual(1);
   } finally {
     await updateHomeTitleGeometry(page, originalGeometry);
   }
@@ -906,6 +930,197 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   expect((await request.get(`${viewerBaseUrl}${videoPath!}`)).ok()).toBeTruthy();
 });
 
+test("Canvas marquee, constrained movement, duplicate drag, and both deletion keys operate on a batch", async ({ page }) => {
+  await signIn(page);
+
+  // Work on a fresh, empty page. This makes the marquee's starting point truly
+  // blank, rather than potentially landing on another widget created by earlier
+  // workflow coverage in the shared project fixture.
+  const pagesButton = page.getByRole("button", { name: "Pages", exact: true });
+  if (await pagesButton.getAttribute("aria-pressed") !== "true") await pagesButton.click();
+  const pages = page.locator('aside[aria-label="Pages"]');
+  await pages.getByRole("button", { name: "Add page" }).click();
+  await expect(page.getByRole("status")).toContainText("Blank page added.");
+  await pagesButton.click();
+
+  const guidesButton = page.getByRole("button", { name: "Guides", exact: true });
+  await guidesButton.click();
+  const guides = page.locator('aside[aria-label="Guides"]');
+  const snap = guides.getByRole("button", { name: "Snap" });
+  if (await snap.getAttribute("aria-pressed") === "true") await snap.click();
+  await guidesButton.click();
+
+  const beforeIds = new Set(await page.locator("[data-canvas-widget-id]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("data-canvas-widget-id")).filter((id): id is string => id !== null)
+  ));
+  expect(beforeIds.size).toBe(0);
+  await addWidget(page, "Ellipse");
+  await expect(page.getByRole("status")).toContainText("added to the");
+  await addWidget(page, "Ellipse");
+  await expect(page.getByRole("status")).toContainText("added to the");
+
+  const sourceIds = (await page.locator("[data-canvas-widget-id]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("data-canvas-widget-id")).filter((id): id is string => id !== null)
+  )).filter((id) => !beforeIds.has(id));
+  expect(sourceIds).toHaveLength(2);
+  const sourceWidgets = sourceIds.map((id) => page.locator(`[data-canvas-widget-id="${id}"]`));
+  const sourceBounds = await Promise.all(sourceWidgets.map((widget) => widget.boundingBox()));
+  if (sourceBounds.some((bounds) => bounds === null)) throw new Error("New Canvas widgets must be visible for marquee selection.");
+
+  const bounds = sourceBounds as NonNullable<typeof sourceBounds[number]>[];
+  const stageBounds = await page.locator(".canvas-editor-stage").boundingBox();
+  const workareaBounds = await page.locator("[data-canvas-workarea]").boundingBox();
+  if (!stageBounds || !workareaBounds) throw new Error("Canvas workspace must be visible for marquee selection.");
+  const marqueeStartOutsidePage = stageBounds.x - 12 > workareaBounds.x + 2
+    ? stageBounds.x - 12
+    : stageBounds.x + stageBounds.width + 12;
+  expect(marqueeStartOutsidePage).toBeGreaterThan(workareaBounds.x);
+  expect(marqueeStartOutsidePage).toBeLessThan(workareaBounds.x + workareaBounds.width);
+
+  // A marquee may begin in the workspace outside the page box and needs only a
+  // sliver of overlap to select an object.
+  const first = bounds[0]!;
+  await page.mouse.move(marqueeStartOutsidePage, first.y);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 5, first.y + 5, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(1);
+  await expect(page.locator(".canvas-editor-overlay")).toHaveCSS("box-shadow", "none");
+
+  const startX = Math.min(...bounds.map((item) => item.x)) - 8;
+  const startY = Math.min(...bounds.map((item) => item.y)) - 8;
+  const endX = Math.max(...bounds.map((item) => item.x + item.width)) + 8;
+  const endY = Math.max(...bounds.map((item) => item.y + item.height)) + 8;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(endX, endY, { steps: 6 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+
+  // Compatible selections expose the shared type settings once and apply the
+  // chosen value to every selected widget in the same write.
+  const shapeProperties = page.getByLabel("Widget properties");
+  await expect(shapeProperties).toBeVisible();
+  await shapeProperties.locator('input[type="color"]').evaluate((element) => {
+    const input = element as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setValue?.call(input, "#123456");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect.poll(async () => Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).backgroundColor
+  )))).toEqual(["rgb(18, 52, 86)", "rgb(18, 52, 86)"]);
+
+  const beforeMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
+  const firstBounds = await sourceWidgets[0]!.boundingBox();
+  if (!firstBounds) throw new Error("First selected widget is missing.");
+  await page.keyboard.down("Shift");
+  await page.mouse.move(firstBounds.x + firstBounds.width / 2, firstBounds.y + firstBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(firstBounds.x + firstBounds.width / 2 + 55, firstBounds.y + firstBounds.height / 2 + 9, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  const afterMove = await Promise.all(sourceWidgets.map(canvasWidgetGeometry));
+  for (let index = 0; index < sourceWidgets.length; index += 1) {
+    expect(afterMove[index]!.x).toBeGreaterThan(beforeMove[index]!.x);
+    expect(afterMove[index]!.y).toBeCloseTo(beforeMove[index]!.y, 1);
+  }
+
+  const movedFirstBounds = await sourceWidgets[0]!.boundingBox();
+  if (!movedFirstBounds) throw new Error("Moved widget is missing.");
+  await page.keyboard.down("Alt");
+  await page.keyboard.down("Shift");
+  await page.mouse.move(movedFirstBounds.x + movedFirstBounds.width / 2, movedFirstBounds.y + movedFirstBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(movedFirstBounds.x + movedFirstBounds.width / 2 + 64, movedFirstBounds.y + movedFirstBounds.height / 2 + 7, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Alt");
+  await expect(page.getByRole("status")).toContainText("Widgets duplicated");
+  const copiedWidgets = page.locator('[data-canvas-widget-id*="-copy-"]');
+  await expect(copiedWidgets).toHaveCount(2);
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Delete");
+  await expect(copiedWidgets).toHaveCount(0);
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText("Widgets deleted.");
+
+  const remainingBounds = await Promise.all(sourceWidgets.map((widget) => widget.boundingBox()));
+  if (remainingBounds.some((item) => item === null)) throw new Error("Original widgets must remain after deleting their copies.");
+  const remaining = remainingBounds as NonNullable<typeof remainingBounds[number]>[];
+  await page.mouse.move(Math.min(...remaining.map((item) => item.x)) - 8, Math.min(...remaining.map((item) => item.y)) - 8);
+  await page.mouse.down();
+  await page.mouse.move(Math.max(...remaining.map((item) => item.x + item.width)) + 8, Math.max(...remaining.map((item) => item.y + item.height)) + 8, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+  await page.keyboard.press("Backspace");
+  await expect(sourceWidgets[0]!).toHaveCount(0);
+  await expect(sourceWidgets[1]!).toHaveCount(0);
+});
+
+test("Text settings apply to every compatible selected widget", async ({ page }) => {
+  await signIn(page);
+
+  const pagesButton = page.getByRole("button", { name: "Pages", exact: true });
+  if (await pagesButton.getAttribute("aria-pressed") !== "true") await pagesButton.click();
+  await page.locator('aside[aria-label="Pages"]').getByRole("button", { name: "Add page" }).click();
+  await expect(page.getByRole("status")).toContainText("Blank page added.");
+  await pagesButton.click();
+
+  await addWidget(page, "Text");
+  await expect(page.getByRole("status")).toContainText("added to the");
+  await addWidget(page, "Text");
+  await expect(page.getByRole("status")).toContainText("added to the");
+
+  const textIds = await page.locator("[data-canvas-widget-id]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("data-canvas-widget-id")).filter((id): id is string => id !== null)
+  );
+  expect(textIds).toHaveLength(2);
+  const textTargets = textIds.map((id) => page.locator(`[data-canvas-widget-id="${id}"]`));
+  const textBounds = await Promise.all(textTargets.map((target) => target.boundingBox()));
+  if (textBounds.some((bounds) => bounds === null)) throw new Error("New text widgets must be visible for batch selection.");
+  const bounds = textBounds as NonNullable<typeof textBounds[number]>[];
+  await page.mouse.move(Math.min(...bounds.map((item) => item.x)) - 8, Math.min(...bounds.map((item) => item.y)) - 8);
+  await page.mouse.down();
+  await page.mouse.move(Math.max(...bounds.map((item) => item.x + item.width)) + 8, Math.max(...bounds.map((item) => item.y + item.height)) + 8, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
+
+  const textControls = page.getByLabel("Text controls");
+  await expect(textControls).toBeVisible();
+  await textControls.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByLabel("Text edit controls")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit text content" })).toHaveCount(0);
+  await page.getByLabel("Text color").evaluate((element) => {
+    const input = element as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setValue?.call(input, "#654321");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect.poll(async () => Promise.all(textIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).color
+  )))).toEqual(["rgb(101, 67, 33)", "rgb(101, 67, 33)"]);
+
+  await textControls.getByRole("button", { name: "Align", exact: true }).click();
+  await page.getByLabel("Text alignment controls").getByRole("button", { name: "Align center" }).click();
+  await expect.poll(async () => Promise.all(textIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).textAlign
+  )))).toEqual(["center", "center"]);
+
+  await textControls.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByLabel("Rotation degrees").fill("45");
+  await expect.poll(async () => Promise.all(textTargets.map(async (target) => (await canvasWidgetGeometry(target)).rotation))).toEqual([45, 45]);
+});
+
 const signIn = async (page: import("@playwright/test").Page): Promise<void> => {
   await signInWorkspace(page);
   await page.getByRole("button", { name: "Open Field Notes" }).click();
@@ -988,6 +1203,7 @@ const openTextContentEditor = async (page: import("@playwright/test").Page): Pro
 
 interface CanvasWidgetGeometry {
   x: number;
+  y: number;
   width: number;
   height: number;
   rotation: number;
@@ -1001,6 +1217,7 @@ const canvasWidgetGeometry = async (widget: import("@playwright/test").Locator):
     const rotation = Number(style.transform.match(/rotate\((-?[\d.]+)deg\)/)?.[1] ?? 0);
     return {
       x: Number.parseFloat(style.left),
+      y: Number.parseFloat(style.top),
       width: Number.parseFloat(style.width),
       height: Number.parseFloat(style.height),
       rotation,

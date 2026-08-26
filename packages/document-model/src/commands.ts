@@ -38,6 +38,13 @@ export interface CreateWidgetCommand {
   widget: Widget;
 }
 
+/** Removes one authored widget from a page without affecting any other widget. */
+export interface DeleteWidgetCommand {
+  kind: "delete-widget";
+  pageId: string;
+  widgetId: string;
+}
+
 /** Adds a blank authored page to the end of the project's ordered page list. */
 export interface CreatePageCommand {
   kind: "create-page";
@@ -150,6 +157,7 @@ export interface SetProjectColorLibraryCommand {
 
 export type ProjectCommand =
   | CreateWidgetCommand
+  | DeleteWidgetCommand
   | CreatePageCommand
   | SetPageDetailsCommand
   | DuplicatePageCommand
@@ -225,6 +233,15 @@ export const applyCommands = (
       const widget = structuredClone(command.widget);
       validateCreatedWidget(widget);
       page.widgets.push(widget);
+      continue;
+    }
+
+    if (command.kind === "delete-widget") {
+      const widgetIndex = page.widgets.findIndex((candidate) => candidate.id === command.widgetId);
+      if (widgetIndex < 0) {
+        throw new DocumentValidationError(`Unknown widget id: ${command.widgetId}`);
+      }
+      page.widgets.splice(widgetIndex, 1);
       continue;
     }
 

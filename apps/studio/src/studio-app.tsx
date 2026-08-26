@@ -101,14 +101,24 @@ const initialPreviewOptions = (): PreviewOptions => ({
 const projectColorLibrarySmallSlots = Array.from({ length: 14 }, (_, index) => index);
 const projectColorLibraryLargeSlots = Array.from({ length: 8 }, (_, index) => index + projectColorLibrarySmallSlots.length);
 
-// Contextual controls belong to the current selection. A pointer-down on that
+// Contextual controls belong to the current selection. A pointer-down on any
 // selected widget (or its selection frame) continues the same edit instead of
 // being treated as an outside click that dismisses its settings panel.
-const isSelectedWidgetCanvasInteraction = (target: Element, selectedWidgetId: string | null): boolean => {
-  if (!selectedWidgetId) return false;
+const isSelectedWidgetCanvasInteraction = (target: Element, selectedWidgetIds: readonly string[]): boolean => {
+  if (selectedWidgetIds.length === 0) return false;
   const canvasTarget = target.closest<HTMLElement>("[data-canvas-widget-id], [data-selected-widget-id]");
-  return canvasTarget?.dataset.canvasWidgetId === selectedWidgetId || canvasTarget?.dataset.selectedWidgetId === selectedWidgetId;
+  const widgetId = canvasTarget?.dataset.canvasWidgetId ?? canvasTarget?.dataset.selectedWidgetId;
+  return widgetId !== undefined && selectedWidgetIds.includes(widgetId);
 };
+
+const selectedWidgetType = (widgets: readonly Widget[]): Widget["type"] | null => {
+  const first = widgets[0];
+  return first && widgets.every((widget) => widget.type === first.type) ? first.type : null;
+};
+
+const isTextWidget = (widget: Widget): widget is TextWidget => widget.type === "text";
+const isShapeWidget = (widget: Widget): widget is ShapeWidget => widget.type === "shape";
+const isPictureWidget = (widget: Widget): widget is PictureWidget => widget.type === "picture";
 
 const EditorDockIcon = ({ name }: { name: EditorDockIconName }) => {
   if (name === "pages") {
@@ -152,13 +162,14 @@ export const StudioApp = () => {
   const [layout, setLayout] = useState<LayoutName>("desktop");
   const [pageId, setPageId] = useState<string | null>(null);
   const [widgetId, setWidgetId] = useState<string | null>(null);
+  const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
   const [revealWidgetId, setRevealWidgetId] = useState<string | null>(null);
   const [textControl, setTextControl] = useState<TextControl>(null);
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>("canvas");
   const [previewPanel, setPreviewPanel] = useState<PreviewPanel>(null);
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
   const [previewOptions, setPreviewOptions] = useState<PreviewOptions>(initialPreviewOptions);
-  const [editorPanel, setEditorPanel] = useState<EditorPanel>("pages");
+  const [editorPanel, setEditorPanel] = useState<EditorPanel>(null);
   const [pageDrafts, setPageDrafts] = useState<Record<string, { title: string; slug: string }>>({});
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [backgroundPanelTab, setBackgroundPanelTab] = useState<PageBackground["type"] | null>(null);
@@ -182,6 +193,17 @@ export const StudioApp = () => {
     () => page?.widgets.find((candidate) => candidate.id === widgetId) ?? null,
     [page, widgetId]
   );
+  const selectedWidgets = useMemo(
+    () => page?.widgets.filter((candidate) => selectedWidgetIds.includes(candidate.id)) ?? [],
+    [page, selectedWidgetIds]
+  );
+  const compatibleSelectedWidgetType = useMemo(
+    () => selectedWidgets.length === selectedWidgetIds.length ? selectedWidgetType(selectedWidgets) : null,
+    [selectedWidgetIds.length, selectedWidgets]
+  );
+  const selectedTextWidgets = compatibleSelectedWidgetType === "text" ? selectedWidgets.filter(isTextWidget) : [];
+  const selectedShapeWidgets = compatibleSelectedWidgetType === "shape" ? selectedWidgets.filter(isShapeWidget) : [];
+  const selectedPictureWidgets = compatibleSelectedWidgetType === "picture" ? selectedWidgets.filter(isPictureWidget) : [];
   const resolvedPage = useMemo(() => {
     const resolved = project && page ? resolvePageUnchecked(project.draftDocument, page.slug, layout) : null;
     return resolved && backgroundPreview?.pageId === resolved.id
@@ -210,7 +232,7 @@ export const StudioApp = () => {
       if (!(event.target instanceof Element)) return;
       if (
         event.target.closest(".editor-floating-panel, .editor-dock, .editor-asset-tray, .preview-controls, .preview-floating-panel") ||
-        isSelectedWidgetCanvasInteraction(event.target, widgetId)
+        isSelectedWidgetCanvasInteraction(event.target, selectedWidgetIds)
       ) return;
       setEditorPanel(null);
       setPreviewPanel(null);
@@ -218,7 +240,7 @@ export const StudioApp = () => {
 
     document.addEventListener("pointerdown", closePanelOnPointerDown);
     return () => document.removeEventListener("pointerdown", closePanelOnPointerDown);
-  }, [editorPanel, previewPanel, widgetId]);
+  }, [editorPanel, previewPanel, selectedWidgetIds]);
 
   useEffect(() => {
     if (!identity) return;
@@ -229,6 +251,7 @@ export const StudioApp = () => {
       setAssets({});
       setPageId(null);
       setWidgetId(null);
+      setSelectedWidgetIds([]);
       setRevealWidgetId(null);
       setPageDrafts({});
       setDraggedPageId(null);
@@ -242,11 +265,12 @@ export const StudioApp = () => {
   }, [identity, routeProjectId]);
 
   useEffect(() => {
-    if (widgetId && !page?.widgets.some((candidate) => candidate.id === widgetId)) {
-      setWidgetId(null);
-      setTextControl(null);
-    }
-  }, [page, widgetId]);
+    const validSelection = selectedWidgetIds.filter((candidateId) => page?.widgets.some((candidate) => candidate.id === candidateId));
+    if (validSelection.length !== selectedWidgetIds.length) setSelectedWidgetIds(validSelection);
+    const primaryWidgetId = validSelection.at(-1) ?? null;
+    if (widgetId !== primaryWidgetId) setWidgetId(primaryWidgetId);
+    if (!primaryWidgetId) setTextControl(null);
+  }, [page, selectedWidgetIds, widgetId]);
 
   useEffect(() => {
     if (widget?.type !== "text") return;
@@ -255,15 +279,16 @@ export const StudioApp = () => {
       if (!(event.target instanceof Element)) return;
       if (
         event.target.closest(".canvas-editor-overlay, .text-context-controls") ||
-        isSelectedWidgetCanvasInteraction(event.target, widget.id)
+        isSelectedWidgetCanvasInteraction(event.target, selectedWidgetIds)
       ) return;
       setWidgetId(null);
+      setSelectedWidgetIds([]);
       setTextControl(null);
     };
 
     document.addEventListener("pointerdown", deselectTextOnOutsidePointerDown);
     return () => document.removeEventListener("pointerdown", deselectTextOnOutsidePointerDown);
-  }, [widget?.id, widget?.type]);
+  }, [widget?.id, widget?.type, selectedWidgetIds]);
 
   useEffect(() => {
     setBackgroundPanelTab(null);
@@ -325,6 +350,7 @@ export const StudioApp = () => {
       setAssets(draft.assets);
       setPageId(draft.project.draftDocument.pages[0]?.id ?? null);
       setWidgetId(null);
+      setSelectedWidgetIds([]);
       setRevealWidgetId(null);
       setPageDrafts({});
       setDraggedPageId(null);
@@ -333,7 +359,7 @@ export const StudioApp = () => {
       setPreviewPanel(null);
       setPreviewDevice("desktop");
       setPreviewOptions(initialPreviewOptions());
-      setEditorPanel("pages");
+      setEditorPanel(null);
       setNotice("Draft loaded. Canvas and Preview share the public renderer.");
     } catch (error) {
       if (requestId !== projectLoadRequestRef.current) return;
@@ -394,7 +420,8 @@ export const StudioApp = () => {
     }
   };
 
-  const save = (command: ProjectCommand): Promise<boolean> => {
+  const saveCommands = (commands: readonly ProjectCommand[]): Promise<boolean> => {
+    if (commands.length === 0) return Promise.resolve(true);
     const targetProjectId = projectRef.current?.id;
     if (!targetProjectId) return Promise.resolve(false);
     pendingDraftWritesRef.current += 1;
@@ -408,7 +435,7 @@ export const StudioApp = () => {
         setNotice("Saving typed command…");
         const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/commands`, {
           method: "POST",
-          body: JSON.stringify({ expectedVersion: currentProject.draftVersion, commands: [command] })
+          body: JSON.stringify({ expectedVersion: currentProject.draftVersion, commands })
         });
         if (projectRef.current?.id !== targetProjectId) return false;
         projectRef.current = result.project;
@@ -432,6 +459,8 @@ export const StudioApp = () => {
     writeQueueRef.current = queued.then(() => undefined, () => undefined);
     return queued;
   };
+
+  const save = (command: ProjectCommand): Promise<boolean> => saveCommands([command]);
 
   const reloadDraft = async (targetProjectId: string): Promise<boolean> => {
     const currentProject = projectRef.current;
@@ -516,6 +545,7 @@ export const StudioApp = () => {
       if (pageIdRef.current === page.id) {
         setPageId(createdPage.id);
         setWidgetId(null);
+        setSelectedWidgetIds([]);
       }
       setNotice("Blank page added.");
     }
@@ -530,6 +560,7 @@ export const StudioApp = () => {
       if (pageIdRef.current === sourcePageId) {
         setPageId(newPageId);
         setWidgetId(null);
+        setSelectedWidgetIds([]);
       }
       setNotice("Page duplicated.");
     }
@@ -548,6 +579,7 @@ export const StudioApp = () => {
       if (pageIdRef.current === targetPageId) {
         setPageId(replacement!.id);
         setWidgetId(null);
+        setSelectedWidgetIds([]);
       }
       discardPageDraft(targetPageId);
       setNotice("Page deleted.");
@@ -606,6 +638,59 @@ export const StudioApp = () => {
     return save({ kind: "set-geometry", pageId: targetPageId, widgetId: targetWidgetId, layout: targetLayout, patch });
   };
 
+  const saveGeometryPatches = async (commits: readonly {
+    pageId: string;
+    layout: LayoutName;
+    widgetId: string;
+    patch: GeometryPatch;
+  }[]): Promise<boolean> => saveCommands(commits.map((commit) => ({ kind: "set-geometry", ...commit })));
+
+  const deleteWidgets = async ({ pageId: targetPageId, widgetIds }: { pageId: string; widgetIds: readonly string[] }): Promise<boolean> => {
+    const targetPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
+    if (!targetPage) return false;
+    const existingIds = widgetIds.filter((widgetId) => targetPage.widgets.some((widget) => widget.id === widgetId));
+    if (existingIds.length === 0) return true;
+    const deleted = await saveCommands(existingIds.map((widgetId) => ({ kind: "delete-widget", pageId: targetPageId, widgetId })));
+    if (deleted) setNotice(`${existingIds.length === 1 ? "Widget" : "Widgets"} deleted.`);
+    return deleted;
+  };
+
+  const duplicateWidgets = async ({
+    pageId: targetPageId,
+    layout: targetLayout,
+    geometries
+  }: {
+    pageId: string;
+    layout: LayoutName;
+    geometries: Readonly<Record<string, Geometry>>;
+  }): Promise<readonly string[] | null> => {
+    const currentProject = projectRef.current;
+    const targetPage = currentProject?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
+    if (!currentProject || !targetPage) return null;
+    const sourceWidgets = targetPage.widgets.filter((widget) => geometries[widget.id] !== undefined);
+    if (sourceWidgets.length === 0) return [];
+
+    const resolvedTargetPage = resolvePageUnchecked(currentProject.draftDocument, targetPage.slug, targetLayout);
+    const currentZIndex = Math.max(0, ...resolvedTargetPage.widgets.map((widget) => widget.geometry.zIndex));
+    const copies = sourceWidgets.map((source, index) => {
+      const copy = structuredClone(source);
+      const zIndex = currentZIndex + index + 1;
+      copy.id = `${source.type}-copy-${createClientId()}`;
+      copy.name = `${source.name} copy`;
+      copy.geometry.zIndex = zIndex;
+      if (copy.layoutOverrides.mobile) copy.layoutOverrides.mobile.zIndex = zIndex;
+      return { copy, geometry: geometries[source.id]! };
+    });
+    const commands: ProjectCommand[] = copies.flatMap(({ copy, geometry }) => [
+      { kind: "create-widget", pageId: targetPageId, widget: copy },
+      { kind: "set-geometry", pageId: targetPageId, widgetId: copy.id, layout: targetLayout, patch: { x: geometry.x, y: geometry.y } }
+    ]);
+    const duplicated = await saveCommands(commands);
+    if (!duplicated) return null;
+    setNotice(`${copies.length === 1 ? "Widget" : "Widgets"} duplicated.`);
+    return copies.map(({ copy }) => copy.id);
+  };
+
   const savePageLayout = async (targetPageId: string, targetLayout: LayoutName, patch: { width?: number; minHeight?: number }): Promise<boolean> =>
     save({ kind: "set-page-layout", pageId: targetPageId, layout: targetLayout, patch });
 
@@ -645,6 +730,7 @@ export const StudioApp = () => {
     });
     if (await save({ kind: "create-widget", pageId: page.id, widget })) {
       setWidgetId(widget.id);
+      setSelectedWidgetIds([widget.id]);
       setRevealWidgetId(widget.id);
       setEditorPanel(type === "text" ? null : "inspector");
       setTextControl(null);
@@ -807,6 +893,7 @@ export const StudioApp = () => {
     });
     if (await save({ kind: "create-widget", pageId: page.id, widget: picture })) {
       setWidgetId(picture.id);
+      setSelectedWidgetIds([picture.id]);
       setRevealWidgetId(picture.id);
       setEditorPanel("inspector");
       setAssetTrayTarget(undefined);
@@ -815,32 +902,57 @@ export const StudioApp = () => {
   };
 
   const saveTextStyle = (patch: Omit<TextStylePatch, "type">): void => {
-    if (!page || !widget || widget.type !== "text") return;
-    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "text", ...patch } });
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-style" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      patch: { type: "text" as const, ...patch }
+    })));
   };
 
   const saveShapeStyle = (patch: Omit<ShapeStylePatch, "type">): void => {
-    if (!page || !widget || widget.type !== "shape") return;
-    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "shape", ...patch } });
+    if (!page || selectedShapeWidgets.length === 0) return;
+    void saveCommands(selectedShapeWidgets.map((target) => ({
+      kind: "set-widget-style" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      patch: { type: "shape" as const, ...patch }
+    })));
   };
 
   const savePictureStyle = (patch: Omit<PictureStylePatch, "type">): void => {
-    if (!page || !widget || widget.type !== "picture") return;
-    void save({ kind: "set-widget-style", pageId: page.id, widgetId: widget.id, patch: { type: "picture", ...patch } });
+    if (!page || selectedPictureWidgets.length === 0) return;
+    void saveCommands(selectedPictureWidgets.map((target) => ({
+      kind: "set-widget-style" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      patch: { type: "picture" as const, ...patch }
+    })));
   };
 
   const savePictureContent = (patch: { assetVersionId?: string; alt?: string; decorative?: boolean }): void => {
-    if (!page || !widget || widget.type !== "picture") return;
+    if (!page || selectedPictureWidgets.length !== 1 || !widget || widget.type !== "picture") return;
     void save({ kind: "set-picture-content", pageId: page.id, widgetId: widget.id, ...patch });
   };
 
   const saveInspectorGeometry = (property: EditableGeometryProperty, value: number): void => {
-    if (!page || !widget || !resolvedWidget || !Number.isFinite(value)) {
+    if (!page || selectedWidgets.length !== 1 || !widget || !resolvedWidget || !Number.isFinite(value)) {
       setNotice("Geometry must be a finite number.");
       return;
     }
     if (value === resolvedWidget.geometry[property]) return;
     void saveGeometryPatch(page.id, layout, widget.id, { [property]: value });
+  };
+
+  const saveTextGeometry = (patch: GeometryPatch): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveGeometryPatches(selectedTextWidgets.map((target) => ({
+      pageId: page.id,
+      layout,
+      widgetId: target.id,
+      patch
+    })));
   };
 
   if (bootstrapAvailable === null) {
@@ -865,6 +977,7 @@ export const StudioApp = () => {
   const previewPages = previewOptions.stackPages ? project.draftDocument.pages : [page];
   const enterPreview = (): void => {
     setWidgetId(null);
+    setSelectedWidgetIds([]);
     setEditorPanel(null);
     setAssetTrayTarget(undefined);
     setBackgroundAssetMode(null);
@@ -891,10 +1004,22 @@ export const StudioApp = () => {
     }
   };
   const togglePanel = (panel: Exclude<EditorPanel, null>): void => setEditorPanel((current) => current === panel ? null : panel);
-  const selectWidget = (selectedWidgetId: string | null): void => {
+  const selectWidgetIds = (candidateIds: readonly string[]): void => {
+    // Gesture completion can immediately follow a draft write (for example,
+    // Alt-drag creates copies and then selects them). Read the synchronously
+    // refreshed project ref rather than the render snapshot, which can still
+    // precede React's state update at that exact moment.
+    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
+    const validIds = [...new Set(candidateIds)].filter((candidateId) => currentPage?.widgets.some((candidate) => candidate.id === candidateId));
+    const selectedWidgetId = validIds.at(-1) ?? null;
+    setSelectedWidgetIds(validIds);
     setWidgetId(selectedWidgetId);
-    const selected = page?.widgets.find((candidate) => candidate.id === selectedWidgetId);
-    if (selected?.type === "text") {
+    const selected = validIds.flatMap((candidateId) => {
+      const candidate = currentPage?.widgets.find((widget) => widget.id === candidateId);
+      return candidate ? [candidate] : [];
+    });
+    const type = selected.length === validIds.length ? selectedWidgetType(selected) : null;
+    if (type === "text") {
       setEditorPanel(null);
       // Canvas movement and resize gestures reselect their target on pointer-down.
       // Keep the active text popover for the same target: it is a continuation
@@ -904,9 +1029,10 @@ export const StudioApp = () => {
       return;
     }
     setTextControl(null);
-    if (selectedWidgetId) setEditorPanel("inspector");
+    if (type && selectedWidgetId) setEditorPanel("inspector");
     else setEditorPanel((current) => current === "inspector" ? null : current);
   };
+  const selectWidget = (selectedWidgetId: string | null): void => selectWidgetIds(selectedWidgetId ? [selectedWidgetId] : []);
   const activeBackgroundTab = backgroundPanelTab ?? page.background.type;
   const persistedBackgroundColor = pageBackgroundColor(page.background, page.canvas.background);
   const visibleBackground = backgroundPreview?.pageId === page.id ? backgroundPreview.background : page.background;
@@ -958,19 +1084,19 @@ export const StudioApp = () => {
               assetUrlFor={privateAssetUrl}
               assets={assets}
               disabled={busy}
-              onCommit={({ pageId: targetPageId, layout: targetLayout, widgetId: targetWidgetId, patch }) =>
-                saveGeometryPatch(targetPageId, targetLayout, targetWidgetId, patch)
-              }
+              onCommit={saveGeometryPatches}
+              onDelete={deleteWidgets}
+              onDuplicate={duplicateWidgets}
               onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
                 savePageLayout(targetPageId, targetLayout, { minHeight })
               }
               onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text }) =>
                 save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text })
               }
-              onSelect={selectWidget}
+              onSelectionChange={selectWidgetIds}
               page={resolvedPage}
               revealWidgetId={revealWidgetId}
-              selectedWidgetId={widgetId}
+              selectedWidgetIds={selectedWidgetIds}
               videoUrlFor={privateVideoUrl}
               zoom={1}
             />
@@ -1034,7 +1160,7 @@ export const StudioApp = () => {
                   aria-label={`Open ${candidate.title}`}
                   aria-pressed={selected}
                   className="page-panel-thumbnail"
-                  onClick={() => { setPageId(candidate.id); setWidgetId(null); }}
+                  onClick={() => { setPageId(candidate.id); setWidgetId(null); setSelectedWidgetIds([]); }}
                   style={{ background: pageBackgroundColor(candidate.background, candidate.canvas.background) }}
                   type="button"
                 >
@@ -1222,14 +1348,15 @@ export const StudioApp = () => {
         </aside>
       )}
 
-      {editorPanel === "inspector" && widget?.type !== "text" && (
+      {editorPanel === "inspector" && compatibleSelectedWidgetType !== "text" && widget?.type !== "text" && (
         <aside aria-label="Widget properties" className="editor-floating-panel editor-panel-right panel-origin-inspector inspector-panel">
-          <header><h2>{widget?.name ?? "Properties"}</h2><span>{layout}</span></header>
+          <header><h2>{selectedWidgets.length > 1 ? `${selectedWidgets.length} ${widget?.type ?? "widget"}s` : widget?.name ?? "Properties"}</h2><span>{layout}</span></header>
           {widget && resolvedWidget ? (
             <section className="property-group">
               {widget.type === "shape" && <ShapeInspector busy={busy} onSaveStyle={saveShapeStyle} widget={widget} />}
               {widget.type === "picture" && (
                 <PictureInspector
+                  batch={selectedPictureWidgets.length > 1}
                   busy={busy}
                   draftVersion={project.draftVersion}
                   onChooseImage={() => void openAssetTray(widget.id)}
@@ -1238,36 +1365,39 @@ export const StudioApp = () => {
                   widget={widget}
                 />
               )}
-              <h3>Geometry</h3>
-              <div className="geometry-grid">
-                {editableGeometryProperties.map((property) => (
-                  <label key={property}>
-                    {property}
-                    <input
-                      defaultValue={resolvedWidget.geometry[property]}
-                      key={`${widget.id}-${layout}-${property}-${project.draftVersion}`}
-                      min={property === "width" || property === "height" ? 1 : undefined}
-                      onBlur={(event) => saveInspectorGeometry(property, Number(event.currentTarget.value))}
-                      step={property === "rotation" ? 1 : "any"}
-                      type="number"
-                    />
-                  </label>
-                ))}
-              </div>
+              {selectedWidgets.length === 1 && <>
+                <h3>Geometry</h3>
+                <div className="geometry-grid">
+                  {editableGeometryProperties.map((property) => (
+                    <label key={property}>
+                      {property}
+                      <input
+                        defaultValue={resolvedWidget.geometry[property]}
+                        key={`${widget.id}-${layout}-${property}-${project.draftVersion}`}
+                        min={property === "width" || property === "height" ? 1 : undefined}
+                        onBlur={(event) => saveInspectorGeometry(property, Number(event.currentTarget.value))}
+                        step={property === "rotation" ? 1 : "any"}
+                        type="number"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </>}
             </section>
           ) : <p className="no-selection">Select a widget on the canvas or in Layers to edit it.</p>}
         </aside>
       )}
 
-      {surfaceMode === "canvas" && widget?.type === "text" && resolvedWidget && (
+      {surfaceMode === "canvas" && compatibleSelectedWidgetType === "text" && widget?.type === "text" && resolvedWidget && (
         <TextContextControls
           activeControl={textControl}
           busy={busy}
           draftVersion={project.draftVersion}
           onControlChange={setTextControl}
-          onSaveGeometry={(patch) => void saveGeometryPatch(page.id, layout, widget.id, patch)}
+          onSaveGeometry={saveTextGeometry}
           onSaveStyle={saveTextStyle}
           onSaveText={(text) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text })}
+          selectionCount={selectedTextWidgets.length}
           flipX={resolvedWidget.geometry.flipX ?? false}
           flipY={resolvedWidget.geometry.flipY ?? false}
           rotation={resolvedWidget.geometry.rotation}
@@ -1949,6 +2079,7 @@ const TextContextControls = ({
   onSaveGeometry,
   onSaveStyle,
   onSaveText,
+  selectionCount,
   flipX,
   flipY,
   rotation,
@@ -1961,15 +2092,17 @@ const TextContextControls = ({
   onSaveGeometry: (patch: GeometryPatch) => void;
   onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
   onSaveText: (text: string) => void;
+  selectionCount: number;
   flipX: boolean;
   flipY: boolean;
   rotation: number;
   widget: TextWidget;
 }) => {
   const toggle = (control: Exclude<TextControl, null>): void => onControlChange(activeControl === control ? null : control);
+  const canEditContent = selectionCount === 1;
 
   return <aside aria-label="Text controls" className="text-context-controls">
-    {activeControl === "edit" && <TextEditPopover busy={busy} draftVersion={draftVersion} onSaveStyle={onSaveStyle} onSaveText={onSaveText} widget={widget} />}
+    {activeControl === "edit" && <TextEditPopover busy={busy} canEditContent={canEditContent} draftVersion={draftVersion} onSaveStyle={onSaveStyle} onSaveText={onSaveText} widget={widget} />}
     {activeControl === "align" && <TextAlignPopover busy={busy} onSaveStyle={onSaveStyle} widget={widget} />}
     {activeControl === "rotate" && <TextRotatePopover busy={busy} flipX={flipX} flipY={flipY} onSaveGeometry={onSaveGeometry} rotation={rotation} />}
     <nav aria-label="Text control actions" className="text-context-rail">
@@ -1986,12 +2119,14 @@ const TextRotateIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d
 
 const TextEditPopover = ({
   busy,
+  canEditContent,
   draftVersion,
   onSaveText,
   onSaveStyle,
   widget
 }: {
   busy: boolean;
+  canEditContent: boolean;
   draftVersion: number;
   onSaveText: (text: string) => void;
   onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
@@ -2002,7 +2137,7 @@ const TextEditPopover = ({
   const fontWeights = selectedFont?.weights ?? [currentWeight];
   const [editingContent, setEditingContent] = useState(false);
 
-  useEffect(() => setEditingContent(false), [widget.id]);
+  useEffect(() => setEditingContent(false), [canEditContent, widget.id]);
 
   return <section aria-label="Text edit controls" className="text-control-popover text-edit-popover">
     <button className="text-control-select" disabled type="button">No style <span>⌄</span></button>
@@ -2030,7 +2165,7 @@ const TextEditPopover = ({
       </select>
     </label>
     <nav aria-label="Text edit modes" className="text-edit-mode-tabs">
-      <button aria-label="Edit text content" aria-pressed={editingContent} disabled={busy} onClick={() => setEditingContent((current) => !current)} type="button">aA</button>
+      {canEditContent && <button aria-label="Edit text content" aria-pressed={editingContent} disabled={busy} onClick={() => setEditingContent((current) => !current)} type="button">aA</button>}
       <button aria-label="Typography" aria-pressed={!editingContent} disabled type="button">∞</button>
       <button aria-label="Text colour" disabled={busy} onClick={() => document.querySelector<HTMLInputElement>(".text-edit-color")?.click()} type="button">☰</button>
       <input aria-label="Text color" className="text-edit-color" disabled={busy} onChange={(event) => onSaveStyle({ color: event.target.value })} type="color" value={widget.style.color} />
@@ -2257,6 +2392,7 @@ const ShapeInspector = ({
 </div>;
 
 const PictureInspector = ({
+  batch,
   busy,
   draftVersion,
   onChooseImage,
@@ -2264,6 +2400,7 @@ const PictureInspector = ({
   onSaveStyle,
   widget
 }: {
+  batch: boolean;
   busy: boolean;
   draftVersion: number;
   onChooseImage: () => void;
@@ -2271,24 +2408,26 @@ const PictureInspector = ({
   onSaveStyle: (patch: Omit<PictureStylePatch, "type">) => void;
   widget: PictureWidget;
 }) => <>
-  <button className="button button-quiet" disabled={busy} onClick={onChooseImage} type="button">Choose image</button>
+  {!batch && <button className="button button-quiet" disabled={busy} onClick={onChooseImage} type="button">Choose image</button>}
   <div className="style-grid">
-    <label>
-      Alternative text
-      <input
-        defaultValue={widget.content.alt}
-        disabled={busy || widget.content.decorative}
-        key={`${widget.id}-alt-${draftVersion}`}
-        onBlur={(event) => {
-          if (event.currentTarget.value !== widget.content.alt) onSaveContent({ alt: event.currentTarget.value });
-        }}
-        type="text"
-      />
-    </label>
-    <label>
-      Decorative image
-      <input checked={widget.content.decorative} disabled={busy} onChange={(event) => onSaveContent({ decorative: event.currentTarget.checked })} type="checkbox" />
-    </label>
+    {!batch && <>
+      <label>
+        Alternative text
+        <input
+          defaultValue={widget.content.alt}
+          disabled={busy || widget.content.decorative}
+          key={`${widget.id}-alt-${draftVersion}`}
+          onBlur={(event) => {
+            if (event.currentTarget.value !== widget.content.alt) onSaveContent({ alt: event.currentTarget.value });
+          }}
+          type="text"
+        />
+      </label>
+      <label>
+        Decorative image
+        <input checked={widget.content.decorative} disabled={busy} onChange={(event) => onSaveContent({ decorative: event.currentTarget.checked })} type="checkbox" />
+      </label>
+    </>}
     <label>
       Image fit
       <select disabled={busy} onChange={(event) => onSaveStyle({ objectFit: event.target.value as PictureWidget["style"]["objectFit"] })} value={widget.style.objectFit}>

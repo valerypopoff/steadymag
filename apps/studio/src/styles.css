@@ -127,11 +127,11 @@ textarea { min-height: 92px; resize: vertical; }
 .canvas-layout-height-input::-webkit-inner-spin-button, .canvas-layout-height-input::-webkit-outer-spin-button { margin: 0; appearance: none; }
 .canvas-editor-overlay { position: absolute; inset: 0; outline: none; touch-action: none; }
 .canvas-editor-overlay.is-text-editing { pointer-events: none; }
-.canvas-editor-overlay:focus-visible { box-shadow: inset 0 0 0 2px #1684ff; }
 .canvas-widget-hit-target { position: absolute; display: block; border: 0; padding: 0; background: transparent; transform-origin: center; cursor: move; touch-action: none; }
 .canvas-widget-hit-target:disabled { cursor: wait; }
 .canvas-selection-frame { position: absolute; border: 1px solid #1684ff; box-shadow: 0 0 0 1px rgb(255 255 255 / 85%); pointer-events: none; transform-origin: center; z-index: 10000 !important; }
 .canvas-selection-frame.is-text { box-shadow: none; }
+.canvas-marquee-selection { position: absolute; z-index: 9999; border: 1px solid #1684ff; background: rgb(22 132 255 / 12%); pointer-events: none; }
 .canvas-selection-size-readout { position: absolute; bottom: calc(100% + 8px); left: 50%; border-radius: 5px; padding: 3px 6px; background: #1684ff; color: white; font-size: 10px; font-weight: 700; line-height: 1; white-space: nowrap; transform: translateX(-50%); }
 .canvas-resize-handle, .canvas-rotate-handle { position: absolute; display: block; width: 9px; height: 9px; border: 1px solid #096ad6; border-radius: 50%; background: #fff; padding: 0; pointer-events: auto; touch-action: none; }
 .canvas-resize-handle.is-north { top: -5px; left: calc(50% - 5px); cursor: ns-resize; }

@@ -234,6 +234,10 @@ describe("App command request validation", () => {
           }, {
             kind: "delete-page",
             pageId: "page-copy"
+          }, {
+            kind: "delete-widget",
+            pageId: "page-index",
+            widgetId: "home-note"
           }]
         }
       });
@@ -242,7 +246,8 @@ describe("App command request validation", () => {
         { kind: "set-page-details", title: "Updated page", slug: "updated-page" },
         { kind: "duplicate-page", newPageId: "page-copy", newWidgetIds: { "home-title": "home-title-copy" } },
         { kind: "reorder-pages", pageIds: ["page-copy", "page-index"] },
-        { kind: "delete-page", pageId: "page-copy" }
+        { kind: "delete-page", pageId: "page-copy" },
+        { kind: "delete-widget", pageId: "page-index", widgetId: "home-note" }
       ]);
 
       const emptyTextStyleResponse = await app.inject({

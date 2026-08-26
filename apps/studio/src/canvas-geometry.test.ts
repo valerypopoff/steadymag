@@ -5,8 +5,11 @@ import { normalizeRotation } from "@steadymag/document-model/geometry";
 
 import {
   canvasContentBounds,
+  canvasBoundsFromPoints,
   canvasPointFromClient,
   canvasWorkAreaFor,
+  boundsOverlap,
+  constrainPointToAxis,
   geometryPatchFrom,
   hasGeometryPatch,
   moveGeometry,
@@ -32,6 +35,28 @@ describe("canvas geometry", () => {
 
   it("moves geometry without constraining freeform coordinates", () => {
     expect(moveGeometry(geometry, { x: 110, y: 90 }, { x: -20, y: 150 })).toMatchObject({ x: -30, y: 140 });
+  });
+
+  it("keeps Shift-constrained movement on the axis chosen by the first diagonal delta", () => {
+    const start = { x: 100, y: 100 };
+    const first = constrainPointToAxis(start, { x: 155, y: 126 });
+    const continued = constrainPointToAxis(start, { x: 176, y: 230 }, first.axis);
+
+    expect(first).toEqual({ axis: "horizontal", point: { x: 155, y: 100 } });
+    expect(continued).toEqual({ axis: "horizontal", point: { x: 176, y: 100 } });
+    expect(constrainPointToAxis(start, { x: 112, y: 180 })).toEqual({
+      axis: "vertical",
+      point: { x: 100, y: 180 }
+    });
+  });
+
+  it("selects any overlapping visual bounds with inclusive edge contact", () => {
+    const marquee = canvasBoundsFromPoints({ x: 80, y: 20 }, { x: 320, y: 270 });
+    const rotated = visualBoundsForGeometry({ ...geometry, rotation: 90 });
+
+    expect(boundsOverlap(rotated, marquee)).toBe(true);
+    expect(boundsOverlap(rotated, canvasBoundsFromPoints({ x: 260, y: 120 }, { x: 340, y: 170 }))).toBe(true);
+    expect(boundsOverlap(rotated, canvasBoundsFromPoints({ x: 261, y: 171 }, { x: 340, y: 250 }))).toBe(false);
   });
 
   it("keeps the opposite corner fixed when resizing from north-west", () => {
@@ -97,7 +122,7 @@ describe("canvas geometry", () => {
     expect(bounds).toMatchObject({ left: -120, top: -40, right: 1_100, bottom: 730, width: 1_220, height: 770 });
   });
 
-  it("gives Canvas scroll room to reach outside visual bounds in every direction", () => {
+  it("keeps horizontal and lower overflow reachable without creating space above the page box", () => {
     const workArea = canvasWorkAreaFor(
       { width: 1_000, minHeight: 600 },
       { left: -120, top: -40, right: 1_100, bottom: 730, width: 1_220, height: 770 },
@@ -107,9 +132,25 @@ describe("canvas geometry", () => {
 
     expect(workArea).toEqual({
       stageLeft: 184,
-      stageTop: 104,
+      stageTop: 0,
       width: 1_348,
-      height: 930
+      height: 826
+    });
+  });
+
+  it("pins a page taller than its viewport to Canvas scroll origin despite upper overflow", () => {
+    const workArea = canvasWorkAreaFor(
+      { width: 1_000, minHeight: 1_200 },
+      { left: 0, top: -320, right: 1_000, bottom: 1_200, width: 1_000, height: 1_520 },
+      1,
+      { width: 1_000, height: 700 }
+    );
+
+    expect(workArea).toEqual({
+      stageLeft: 0,
+      stageTop: 0,
+      width: 1_000,
+      height: 1_200
     });
   });
 });
