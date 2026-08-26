@@ -1,5 +1,12 @@
 # SteadyMag
 
+## Developer documentation
+
+The detailed, implementation-backed feature contracts live in
+[`developer-docs/`](developer-docs/README.md). Use that directory as the
+maintainer source of truth for existing behaviour; [`plan.md`](plan.md) is the
+separate product roadmap and may describe work that is not yet implemented.
+
 SteadyMag is an open-source, self-hosted freeform visual publisher. This first
 implementation slice proves the critical seam: a typed project draft is rendered
 by the same package in the Studio preview and the public Viewer, while publish
@@ -65,7 +72,9 @@ and circular home control proportioned to the Readymag reference controls. Its
 page mark always displays the current document page count, including after page
 creation, duplication, deletion, or reordering.
 Every dock, utility, Preview, and contextual selection button has a
-Readymag-style hover/focus label with a small source-pointing notch. The Canvas
+Readymag-style hover/focus label with a small source-pointing notch. An active
+control suppresses its own label while the corresponding panel is visible, and
+editor buttons intentionally do not show browser focus outlines. The Canvas
 dock labels make the active shortcuts explicit: **Pages (M)**, **Devices (D)**,
 **Layers (Q)**, **Add widget (W)**, and **Preview (P)**. Those shortcuts toggle
 their respective Canvas panels; within Canvas or Preview, `P` enters the
@@ -76,6 +85,15 @@ opened it. Its small lower pointer is derived from the source tab rather than
 being decorative, and a pointer-down anywhere outside a dock, panel, project
 or open asset tray dismisses the active panel. This keeps the controls
 compact and predictable without intercepting direct Canvas manipulation.
+
+The Layers panel is a durable active-layout stack manager: rows can be
+reordered, use the same type glyph and colour identity as the Widget palette,
+and expose hover actions for layout-aware visibility and a widget-level movement
+lock. A lock blocks only pointer movement and Alt-drag duplication, preserving
+selection, resize, rotation, keyboard nudge, WYSIWYG editing, style changes,
+copying, and layer reordering. Its short-lived pointer drag state is cleared on
+project switches and when entering Preview, so a stale reorder can never carry
+into another editor context.
 The secondary dock keeps only drawn vertical-guide and slider/settings marks,
 plus a separate eye-shaped Preview control rather than text glyphs. Selecting
 a widget opens its properties directly, so it does not need a persistent dock
@@ -87,14 +105,16 @@ existing document/API contract: select one or many widgets, marquee-select,
 drag, Shift-constrained drag, Alt-drag copy, platform Copy/Paste, eight-handle resize, rotate,
 Arrow/Shift+Arrow nudge, Backspace/Delete, Desktop/Mobile
 geometry, Text/Rectangle/Ellipse/Picture creation and inspection, local image
-upload, Preview, and immutable Publish. The Pages and Layers panels currently
-provide the first complete ordered-page loop: add a blank page, edit its visible
-title and custom URL in place, duplicate it with fresh page and widget IDs,
-drag pages into a new order, and delete any page except the final remaining
-one. Page changes are versioned typed commands, so their order and URLs survive
-reload and publish; the panel is not a client-only list. Page hierarchy, hidden
-states, inbound-link repair, and layer reordering/group operations remain
-explicit planned work. Pictures support
+upload, Preview, and immutable Publish. The Pages and Layers panels provide
+ordered project navigation and visual stack editing: add a blank page, edit its
+visible title and custom URL in place, duplicate it with fresh page and widget
+IDs, drag pages into a new order, delete any page except the final remaining
+one, and drag Layers rows to persist the active layout's z-index order. Text
+layer rows use their actual authored text, so stack entries remain
+distinguishable. Page changes and layer ordering are versioned typed commands,
+so they survive reload and publish; neither panel is a client-only list. Page
+hierarchy, inbound-link repair, and layer grouping remain explicit planned work.
+Pictures support
 local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
 `cover`/`contain`, and numeric focal point.
 Text controls retain a compact root rail (**Edit**, **Align**, **Rotate**).
@@ -154,7 +174,8 @@ governed by the typed document renderer and the selected page/layout.
 
 It intentionally does **not** yet include project rename/duplicate/archive/
 trash, collection rename/delete, search, captured thumbnail jobs, nested page
-hierarchy or link-repair UI, layer z-order controls, widget-edge/ruler
+hierarchy or link-repair UI, direct numeric/raise-lower layer controls,
+widget-edge/ruler
 snapping, arbitrary draggable guides, visual
 cropping, custom-font uploads, animation, embeds, domains, teams, static export,
 or media deletion.
@@ -371,7 +392,7 @@ pointer drag with the standard north/south-resize cursor. Shape
 controls edit rectangle/ellipse, fill, and corner radius. Shared
 text and style values do not gain Mobile overrides in this increment—only
 geometry does. Candidate/alignment snapping, arbitrary draggable guides,
-groups, locking, and z-order controls remain distinct future transform-layer
+groups and additional raise/lower z-order controls remain distinct future transform-layer
 increments rather than hidden behavior in this foundation.
 
 Browser regression coverage exercises shared Shape and Text settings across

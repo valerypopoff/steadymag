@@ -1,4 +1,4 @@
-import { type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AssetRenderContext,
@@ -23,7 +23,7 @@ import type {
 } from "@steadymag/document-model";
 import { recolorTextRange } from "@steadymag/document-model";
 import { editableGeometryProperties } from "@steadymag/document-model/geometry";
-import { resolvePageUnchecked } from "@steadymag/document-model/resolve-page";
+import { resolvePageUnchecked, resolveWidget } from "@steadymag/document-model/resolve-page";
 import { fontCatalog, getFont } from "@steadymag/font-catalog";
 import { textEditorOffsetBefore } from "@steadymag/renderer";
 
@@ -78,6 +78,16 @@ interface BackgroundPreview {
 interface TextSelectionRange {
   start: number;
   end: number;
+}
+
+interface LayerPointerDrag {
+  clientY: number;
+  grabOffsetY: number;
+  id: string;
+  moved: boolean;
+  offsetY: number;
+  pointerId: number;
+  startY: number;
 }
 
 interface PreviewOptions {
@@ -165,9 +175,30 @@ const EditorPreviewIcon = () => <svg aria-hidden="true" className="editor-previe
 const EditorControlTip = ({ label, position = "top" }: { label: string; position?: "top" | "left" }) =>
   <span aria-hidden="true" className={`editor-control-tip editor-control-tip-${position}`}>{label}</span>;
 
+type WidgetIconKind = "text" | "picture" | "rectangle" | "ellipse";
+
+const WidgetTypeIcon = ({ className, kind }: { className: string; kind: WidgetIconKind }) => {
+  const icon = {
+    text: { className: "text-symbol", symbol: "T" },
+    picture: { className: "picture-symbol", symbol: "▧" },
+    rectangle: { className: "shape-symbol", symbol: "■" },
+    ellipse: { className: "ellipse-symbol", symbol: "●" }
+  }[kind];
+  return <span aria-hidden="true" className={`${className} ${icon.className}`}>{icon.symbol}</span>;
+};
+
 const PreviewSettingsIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m12.7 4.8 14.6 0 7.3 7.3v15.8l-7.3 7.3H12.7l-7.3-7.3V12.1l7.3-7.3Z" /><path d="M10.2 20s3.6-5.5 9.8-5.5 9.8 5.5 9.8 5.5-3.6 5.5-9.8 5.5-9.8-5.5-9.8-5.5Z" /><circle cx="20" cy="20" r="3.1" /></svg>;
 const PreviewShareIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="M20 30V5" /><path d="m11.5 13.5L20 5l8.5 8.5" /><path d="M8 19.5v13h24v-13" /></svg>;
 const PreviewEditIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m9 31 4.2-10.1L27.1 7l5.9 5.9-13.9 13.9L9 31Z" /><path d="m23.5 10.6 5.9 5.9" /></svg>;
+const LayerVisibilityIcon = ({ visible }: { visible: boolean }) => <svg aria-hidden="true" className="layer-action-icon" viewBox="0 0 24 24">
+  <path d="M2.7 12s3.4-5.6 9.3-5.6 9.3 5.6 9.3 5.6-3.4 5.6-9.3 5.6S2.7 12 2.7 12Z" />
+  <circle cx="12" cy="12" r="2.9" />
+  {!visible && <path d="m4.1 4.1 15.8 15.8" />}
+</svg>;
+const LayerLockIcon = ({ locked }: { locked: boolean }) => <svg aria-hidden="true" className="layer-action-icon" viewBox="0 0 24 24">
+  <rect height="10.4" rx="1.6" width="12.2" x="5.9" y="10.3" />
+  <path d={locked ? "M8.6 10.3V7.6a3.4 3.4 0 0 1 6.8 0v2.7" : "M8.6 10.3V7.6a3.4 3.4 0 0 1 6.2-1.9"} />
+</svg>;
 
 export const StudioApp = () => {
   const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
@@ -192,6 +223,9 @@ export const StudioApp = () => {
   const [editorPanel, setEditorPanel] = useState<EditorPanel>(null);
   const [pageDrafts, setPageDrafts] = useState<Record<string, { title: string; slug: string }>>({});
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
+  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
+  const [layerDragOrder, setLayerDragOrder] = useState<string[] | null>(null);
+  const [layerPointerDrag, setLayerPointerDrag] = useState<LayerPointerDrag | null>(null);
   const [backgroundPanelTab, setBackgroundPanelTab] = useState<PageBackground["type"] | null>(null);
   const [backgroundPreview, setBackgroundPreview] = useState<BackgroundPreview | null>(null);
   const [publicViewerOrigin, setPublicViewerOrigin] = useState("http://viewer.localhost");
@@ -204,6 +238,18 @@ export const StudioApp = () => {
   const projectRef = useRef<StudioProject | null>(null);
   const pageIdRef = useRef<string | null>(null);
   const projectLoadRequestRef = useRef(0);
+  const layerDragOrderRef = useRef<string[] | null>(null);
+  const layerListRef = useRef<HTMLDivElement>(null);
+  const layerPointerDragRef = useRef<LayerPointerDrag | null>(null);
+  const suppressLayerSelectRef = useRef<string | null>(null);
+  const clearLayerDrag = (): void => {
+    layerDragOrderRef.current = null;
+    layerPointerDragRef.current = null;
+    suppressLayerSelectRef.current = null;
+    setDraggedLayerId(null);
+    setLayerDragOrder(null);
+    setLayerPointerDrag(null);
+  };
 
   const page = useMemo(
     () => project?.draftDocument.pages.find((candidate) => candidate.id === pageId) ?? project?.draftDocument.pages[0] ?? null,
@@ -230,6 +276,32 @@ export const StudioApp = () => {
       ? { ...resolved, background: backgroundPreview.background }
       : resolved;
   }, [project, page, layout, backgroundPreview]);
+  const layerWidgets = useMemo(() => {
+    const orderedWidgets = page ? orderWidgetsForLayerPanel(page.widgets, layout) : [];
+    if (!layerDragOrder || layerDragOrder.length !== orderedWidgets.length) return orderedWidgets;
+    const widgetsById = new Map(orderedWidgets.map((candidate) => [candidate.id, candidate]));
+    const draggedOrderWidgets = layerDragOrder.flatMap((candidateId) => {
+      const candidate = widgetsById.get(candidateId);
+      return candidate ? [candidate] : [];
+    });
+    return draggedOrderWidgets.length === orderedWidgets.length ? draggedOrderWidgets : orderedWidgets;
+  }, [layerDragOrder, layout, page]);
+  const syncLayerPointerDragPosition = (): void => {
+    const drag = layerPointerDragRef.current;
+    const layerList = layerListRef.current;
+    if (!drag || !layerList) return;
+    const source = layerList.querySelector<HTMLElement>(`[data-layer-id="${drag.id}"]`);
+    if (!source) return;
+    const untransformedTop = source.getBoundingClientRect().top - drag.offsetY;
+    const offsetY = drag.clientY - drag.grabOffsetY - untransformedTop;
+    if (Math.abs(offsetY - drag.offsetY) < .1) return;
+    const nextDrag = { ...drag, offsetY };
+    layerPointerDragRef.current = nextDrag;
+    setLayerPointerDrag(nextDrag);
+  };
+  useLayoutEffect(() => {
+    syncLayerPointerDragPosition();
+  }, [layerDragOrder, layerPointerDrag?.clientY]);
   const resolvedWidget = useMemo(
     () => resolvedPage?.widgets.find((candidate) => candidate.id === widgetId) ?? null,
     [resolvedPage, widgetId]
@@ -238,6 +310,7 @@ export const StudioApp = () => {
   const enterPreview = (): void => {
     setWidgetId(null);
     setSelectedWidgetIds([]);
+    clearLayerDrag();
     setEditorPanel(null);
     setAssetTrayTarget(undefined);
     setBackgroundAssetMode(null);
@@ -293,12 +366,14 @@ export const StudioApp = () => {
       setRevealWidgetId(null);
       setPageDrafts({});
       setDraggedPageId(null);
+      clearLayerDrag();
       setPreviewPanel(null);
       setPreviewOptions(initialPreviewOptions());
       setNotice("Workspace ready.");
       return;
     }
     const requestId = ++projectLoadRequestRef.current;
+    clearLayerDrag();
     void loadProject(routeProjectId, requestId);
   }, [identity, routeProjectId]);
 
@@ -343,24 +418,6 @@ export const StudioApp = () => {
     window.addEventListener("keydown", toggleDockPanelFromShortcut);
     return () => window.removeEventListener("keydown", toggleDockPanelFromShortcut);
   }, [identity, layout, project, routeProjectId, surfaceMode]);
-
-  useEffect(() => {
-    if (widget?.type !== "text") return;
-
-    const deselectTextOnOutsidePointerDown = (event: PointerEvent): void => {
-      if (!(event.target instanceof Element)) return;
-      if (
-        event.target.closest(".canvas-editor-overlay, .text-context-controls") ||
-        isSelectedWidgetCanvasInteraction(event.target, selectedWidgetIds)
-      ) return;
-      setWidgetId(null);
-      setSelectedWidgetIds([]);
-      setTextControl(null);
-    };
-
-    document.addEventListener("pointerdown", deselectTextOnOutsidePointerDown);
-    return () => document.removeEventListener("pointerdown", deselectTextOnOutsidePointerDown);
-  }, [widget?.id, widget?.type, selectedWidgetIds]);
 
   useEffect(() => {
     setBackgroundPanelTab(null);
@@ -426,6 +483,7 @@ export const StudioApp = () => {
       setRevealWidgetId(null);
       setPageDrafts({});
       setDraggedPageId(null);
+      clearLayerDrag();
       setLayout("desktop");
       setSurfaceMode("canvas");
       setPreviewPanel(null);
@@ -675,9 +733,143 @@ export const StudioApp = () => {
     if (!sourcePageId || sourcePageId === targetPageId) return;
     const currentPages = projectRef.current?.draftDocument.pages;
     if (!currentPages) return;
-    const pageIds = movePageId(currentPages.map((candidate) => candidate.id), sourcePageId, targetPageId);
+    const pageIds = moveIdRelativeToTarget(currentPages.map((candidate) => candidate.id), sourcePageId, targetPageId, "before");
     if (pageIds.length !== currentPages.length) return;
     if (await save({ kind: "reorder-pages", pageIds })) setNotice("Page order saved.");
+  };
+
+  const beginLayerDrag = (targetWidgetId: string, event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (busy || event.button !== 0 || (event.target instanceof Element && event.target.closest(".layer-panel-actions"))) return;
+    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
+    const widgetIds = currentPage ? orderWidgetsForLayerPanel(currentPage.widgets, layout).map((candidate) => candidate.id) : [];
+    if (!widgetIds.includes(targetWidgetId)) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const drag: LayerPointerDrag = {
+      clientY: event.clientY,
+      grabOffsetY: event.clientY - bounds.top,
+      id: targetWidgetId,
+      moved: false,
+      offsetY: 0,
+      pointerId: event.pointerId,
+      startY: event.clientY
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    layerDragOrderRef.current = widgetIds;
+    layerPointerDragRef.current = drag;
+    setLayerDragOrder(widgetIds);
+    setLayerPointerDrag(drag);
+    setDraggedLayerId(targetWidgetId);
+  };
+
+  const previewLayerDrop = (sourceWidgetId: string, clientY: number): void => {
+    const currentOrder = layerDragOrderRef.current;
+    const layerList = layerListRef.current;
+    if (!currentOrder || !layerList) return;
+    const candidates = [...layerList.querySelectorAll<HTMLElement>(".layer-panel-row")]
+      .flatMap((element) => {
+        const widgetId = element.dataset.layerId;
+        return widgetId && widgetId !== sourceWidgetId ? [{ element, widgetId }] : [];
+      });
+    if (candidates.length === 0) return;
+    const target = candidates.find(({ element }) => {
+      const bounds = element.getBoundingClientRect();
+      return clientY >= bounds.top && clientY <= bounds.bottom;
+    }) ?? (clientY < candidates[0]!.element.getBoundingClientRect().top
+      ? candidates[0]!
+      : clientY > candidates.at(-1)!.element.getBoundingClientRect().bottom
+        ? candidates.at(-1)!
+        : null);
+    if (!target) return;
+
+    const targetBounds = target.element.getBoundingClientRect();
+    const position = clientY < targetBounds.top + targetBounds.height / 2 ? "before" : "after";
+    const nextOrder = moveIdRelativeToTarget(currentOrder, sourceWidgetId, target.widgetId, position);
+    if (sameIdOrder(nextOrder, currentOrder)) return;
+    layerDragOrderRef.current = nextOrder;
+    setLayerDragOrder(nextOrder);
+  };
+
+  const continueLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = layerPointerDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const moved = drag.moved || Math.abs(event.clientY - drag.startY) >= 4;
+    if (!moved) return;
+    event.preventDefault();
+    const nextDrag = { ...drag, clientY: event.clientY, moved };
+    layerPointerDragRef.current = nextDrag;
+    setLayerPointerDrag(nextDrag);
+    previewLayerDrop(drag.id, event.clientY);
+  };
+
+  const persistLayerDrag = async (widgetIds: readonly string[]): Promise<void> => {
+    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
+    const persistedOrder = currentPage ? orderWidgetsForLayerPanel(currentPage.widgets, layout).map((candidate) => candidate.id) : [];
+    if (!currentPage || widgetIds.length !== currentPage.widgets.length || sameIdOrder(widgetIds, persistedOrder)) {
+      setLayerDragOrder(null);
+      return;
+    }
+
+    const saved = await save({ kind: "reorder-widgets", pageId: currentPage.id, layout, widgetIds: [...widgetIds] });
+    setLayerDragOrder(null);
+    if (saved) {
+      setNotice("Layer order saved.");
+    }
+  };
+
+  const endLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = layerPointerDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    const widgetIds = layerDragOrderRef.current ?? layerWidgets.map((candidate) => candidate.id);
+    layerPointerDragRef.current = null;
+    layerDragOrderRef.current = null;
+    setLayerPointerDrag(null);
+    setDraggedLayerId(null);
+    if (!drag.moved) {
+      setLayerDragOrder(null);
+      return;
+    }
+    event.preventDefault();
+    suppressLayerSelectRef.current = drag.id;
+    window.setTimeout(() => {
+      if (suppressLayerSelectRef.current === drag.id) suppressLayerSelectRef.current = null;
+    }, 0);
+    void persistLayerDrag(widgetIds);
+  };
+
+  const cancelLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = layerPointerDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    clearLayerDrag();
+  };
+
+  const selectLayer = (targetWidgetId: string): void => {
+    if (suppressLayerSelectRef.current === targetWidgetId) {
+      suppressLayerSelectRef.current = null;
+      return;
+    }
+    selectWidget(targetWidgetId);
+  };
+
+  const setLayerVisibility = async (targetWidgetId: string, visible: boolean): Promise<void> => {
+    if (!page) return;
+    if (await save({ kind: "set-widget-visibility", pageId: page.id, widgetId: targetWidgetId, layout, visible })) {
+      if (!visible && selectedWidgetIds.includes(targetWidgetId)) {
+        const nextSelection = selectedWidgetIds.filter((candidateId) => candidateId !== targetWidgetId);
+        setSelectedWidgetIds(nextSelection);
+        setWidgetId(nextSelection.at(-1) ?? null);
+        if (nextSelection.length === 0) setTextControl(null);
+      }
+      setNotice(visible ? "Layer shown." : "Layer hidden.");
+    }
+  };
+
+  const setLayerLocked = async (targetWidgetId: string, locked: boolean): Promise<void> => {
+    if (!page) return;
+    if (await save({ kind: "set-widget-locked", pageId: page.id, widgetId: targetWidgetId, locked })) {
+      setNotice(locked ? "Layer locked." : "Layer unlocked.");
+    }
   };
 
   const publish = async (): Promise<void> => {
@@ -1084,7 +1276,10 @@ export const StudioApp = () => {
     });
     const type = selected.length === validIds.length ? selectedWidgetType(selected) : null;
     if (type === "text") {
-      setEditorPanel(null);
+      // Layers is a selection-aware utility panel. Keep it open when an
+      // author selects on Canvas so every selected row can stay visible and
+      // highlighted; ordinary Text selection still clears other panels.
+      setEditorPanel((current) => current === "layers" ? current : null);
       // Canvas movement and resize gestures reselect their target on pointer-down.
       // Keep the active text popover for the same target: it is a continuation
       // of that text edit, not an outside click. Selecting another text still
@@ -1093,7 +1288,7 @@ export const StudioApp = () => {
       return;
     }
     setTextControl(null);
-    if (type && selectedWidgetId) setEditorPanel("inspector");
+    if (type && selectedWidgetId) setEditorPanel((current) => current === "layers" ? current : "inspector");
     else setEditorPanel((current) => current === "inspector" ? null : current);
   };
   const selectWidget = (selectedWidgetId: string | null): void => selectWidgetIds(selectedWidgetId ? [selectedWidgetId] : []);
@@ -1294,17 +1489,58 @@ export const StudioApp = () => {
         <aside aria-label="Layers" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers layers-panel">
           <header><h2>Layers</h2><span>•••</span></header>
           <div className="layer-panel-list">
-            {[...page.widgets].sort((left, right) => right.geometry.zIndex - left.geometry.zIndex).map((candidate) => (
-              <button
-                aria-pressed={candidate.id === widgetId}
-                key={candidate.id}
-                onClick={() => selectWidget(candidate.id)}
-                type="button"
-              >
-                <span className={`layer-icon is-${candidate.type}`}>{candidate.type === "text" ? "T" : candidate.type === "picture" ? "▧" : "●"}</span>
-                <strong>{candidate.name}</strong>
-              </button>
-            ))}
+            <div className="layer-panel-widget-list" ref={layerListRef}>
+              {layerWidgets.map((candidate) => {
+                const label = layerLabelFor(candidate);
+                const visible = resolveWidget(candidate, layout).visible;
+                const locked = candidate.locked === true;
+                const selected = selectedWidgetIds.includes(candidate.id);
+                return (
+                  <div
+                    aria-roledescription="Draggable layer"
+                    className={`layer-panel-row${draggedLayerId === candidate.id ? " is-dragging" : ""}${visible ? "" : " is-hidden"}${selected ? " is-selected" : ""}`}
+                    data-layer-id={candidate.id}
+                    key={candidate.id}
+                    onPointerCancel={cancelLayerDrag}
+                    onPointerDown={(event) => beginLayerDrag(candidate.id, event)}
+                    onPointerMove={continueLayerDrag}
+                    onPointerUp={endLayerDrag}
+                    style={draggedLayerId === candidate.id && layerPointerDrag
+                      ? { transform: `translateY(${layerPointerDrag.offsetY}px)` }
+                      : undefined}
+                  >
+                    <button
+                      aria-label={`Layer: ${label}`}
+                      aria-pressed={selected}
+                      className="layer-panel-select"
+                      onClick={() => selectLayer(candidate.id)}
+                      type="button"
+                    >
+                      <WidgetTypeIcon className="layer-icon" kind={widgetIconKind(candidate)} />
+                      <strong title={label}>{label}</strong>
+                    </button>
+                    <div aria-label={`Layer controls for ${label}`} className="layer-panel-actions">
+                      <button
+                        aria-label={`${visible ? "Hide" : "Show"} ${label}`}
+                        aria-pressed={visible}
+                        className="layer-panel-action layer-visibility-action"
+                        disabled={busy}
+                        onClick={() => void setLayerVisibility(candidate.id, !visible)}
+                        type="button"
+                      ><LayerVisibilityIcon visible={visible} /></button>
+                      <button
+                        aria-label={`${locked ? "Unlock" : "Lock"} ${label}`}
+                        aria-pressed={locked}
+                        className="layer-panel-action layer-lock-action"
+                        disabled={busy}
+                        onClick={() => void setLayerLocked(candidate.id, !locked)}
+                        type="button"
+                      ><LayerLockIcon locked={locked} /></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
             <button aria-label="Background" className="background-layer-row" onClick={() => setEditorPanel("background")} type="button">
               <span aria-hidden="true" className="layer-icon is-background" style={backgroundColorStyle} />
               <strong>Background</strong>
@@ -1384,10 +1620,10 @@ export const StudioApp = () => {
         <aside aria-label="Widgets" className="editor-floating-panel editor-panel-left is-dark panel-origin-widgets widgets-panel">
           <header><h2>Widgets</h2></header>
           <div className="widget-palette">
-            <button aria-label="Text" disabled={busy} onClick={() => void createWidget("text")} type="button"><span className="widget-symbol text-symbol">T</span><strong>Text</strong></button>
-            <button aria-label="Picture" disabled={busy} onClick={() => void openAssetTray(null)} type="button"><span className="widget-symbol picture-symbol">▧</span><strong>Picture</strong></button>
-            <button aria-label="Rectangle" disabled={busy} onClick={() => void createWidget("rectangle")} type="button"><span className="widget-symbol shape-symbol">■</span><strong>Rectangle</strong></button>
-            <button aria-label="Ellipse" disabled={busy} onClick={() => void createWidget("ellipse")} type="button"><span className="widget-symbol ellipse-symbol">●</span><strong>Ellipse</strong></button>
+            <button aria-label="Text" disabled={busy} onClick={() => void createWidget("text")} type="button"><WidgetTypeIcon className="widget-symbol" kind="text" /><strong>Text</strong></button>
+            <button aria-label="Picture" disabled={busy} onClick={() => void openAssetTray(null)} type="button"><WidgetTypeIcon className="widget-symbol" kind="picture" /><strong>Picture</strong></button>
+            <button aria-label="Rectangle" disabled={busy} onClick={() => void createWidget("rectangle")} type="button"><WidgetTypeIcon className="widget-symbol" kind="rectangle" /><strong>Rectangle</strong></button>
+            <button aria-label="Ellipse" disabled={busy} onClick={() => void createWidget("ellipse")} type="button"><WidgetTypeIcon className="widget-symbol" kind="ellipse" /><strong>Ellipse</strong></button>
             <button aria-label="Video" disabled title="Planned" type="button"><span className="widget-symbol disabled-symbol">▶</span><strong>Video</strong></button>
             <button aria-label="Button" disabled title="Planned" type="button"><span className="widget-symbol disabled-symbol">↗</span><strong>Button</strong></button>
           </div>
@@ -2624,14 +2860,40 @@ const nextPageSlug = (slugs: readonly string[]): string => {
   return slug;
 };
 
-const movePageId = (pageIds: readonly string[], sourcePageId: string, targetPageId: string): string[] => {
-  const sourceIndex = pageIds.indexOf(sourcePageId);
-  const targetIndex = pageIds.indexOf(targetPageId);
+const moveIdRelativeToTarget = (
+  ids: readonly string[],
+  sourceId: string,
+  targetId: string,
+  position: "before" | "after"
+): string[] => {
+  if (sourceId === targetId) return [...ids];
+  const sourceIndex = ids.indexOf(sourceId);
+  const targetIndex = ids.indexOf(targetId);
   if (sourceIndex < 0 || targetIndex < 0) return [];
-  const reordered = [...pageIds];
+  const reordered = [...ids];
   reordered.splice(sourceIndex, 1);
-  reordered.splice(sourceIndex < targetIndex ? targetIndex - 1 : targetIndex, 0, sourcePageId);
+  const targetIndexAfterRemoval = reordered.indexOf(targetId);
+  reordered.splice(targetIndexAfterRemoval + (position === "after" ? 1 : 0), 0, sourceId);
   return reordered;
+};
+
+const sameIdOrder = (left: readonly string[], right: readonly string[]): boolean => left.length === right.length
+  && left.every((candidate, index) => candidate === right[index]);
+
+const orderWidgetsForLayerPanel = (widgets: readonly Widget[], layout: LayoutName): Widget[] => widgets
+  .map((widget, sourceIndex) => ({ widget, sourceIndex, zIndex: resolveWidget(widget, layout).geometry.zIndex }))
+  .sort((left, right) => right.zIndex - left.zIndex || left.sourceIndex - right.sourceIndex)
+  .map(({ widget }) => widget);
+
+const widgetIconKind = (widget: Widget): WidgetIconKind => {
+  if (widget.type === "text" || widget.type === "picture") return widget.type;
+  return widget.content.shape;
+};
+
+const layerLabelFor = (widget: Widget): string => {
+  if (widget.type !== "text") return widget.name;
+  const content = widget.content.text.replace(/\s+/g, " ").trim();
+  return content || "Text";
 };
 
 const colorFromHexInput = (value: string): string | null => {

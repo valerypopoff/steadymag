@@ -45,6 +45,9 @@ const BaseWidgetSchema = Type.Object({
   name: Type.String({ minLength: 1 }),
   geometry: GeometrySchema,
   visible: Type.Boolean(),
+  // Optional so every existing document retains its unlocked behaviour. A
+  // locked widget remains fully editable; the Canvas only blocks pointer moves.
+  locked: Type.Optional(Type.Boolean()),
   layoutOverrides: LayoutOverridesSchema
 });
 

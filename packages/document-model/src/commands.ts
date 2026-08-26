@@ -49,6 +49,35 @@ export interface DeleteWidgetCommand {
   widgetId: string;
 }
 
+/**
+ * Replaces the complete visual stack for one page/layout. IDs are ordered from
+ * front (highest z-index) to back (lowest z-index), which lets the operation
+ * remain atomic and prevents duplicate/ambiguous z-index values.
+ */
+export interface ReorderWidgetsCommand {
+  kind: "reorder-widgets";
+  pageId: string;
+  layout: LayoutName;
+  widgetIds: string[];
+}
+
+/** Sets one widget's visible state for the selected layout. */
+export interface SetWidgetVisibilityCommand {
+  kind: "set-widget-visibility";
+  pageId: string;
+  widgetId: string;
+  layout: LayoutName;
+  visible: boolean;
+}
+
+/** Locks only direct Canvas movement for a widget; all other editing remains available. */
+export interface SetWidgetLockedCommand {
+  kind: "set-widget-locked";
+  pageId: string;
+  widgetId: string;
+  locked: boolean;
+}
+
 /** Adds a blank authored page to the end of the project's ordered page list. */
 export interface CreatePageCommand {
   kind: "create-page";
@@ -162,6 +191,9 @@ export interface SetProjectColorLibraryCommand {
 export type ProjectCommand =
   | CreateWidgetCommand
   | DeleteWidgetCommand
+  | ReorderWidgetsCommand
+  | SetWidgetVisibilityCommand
+  | SetWidgetLockedCommand
   | CreatePageCommand
   | SetPageDetailsCommand
   | DuplicatePageCommand
@@ -239,6 +271,10 @@ export const applyCommands = (
       page.widgets.push(widget);
       continue;
     }
+    if (command.kind === "reorder-widgets") {
+      applyReorderWidgetsCommand(page, command);
+      continue;
+    }
 
     if (command.kind === "delete-widget") {
       const widgetIndex = page.widgets.findIndex((candidate) => candidate.id === command.widgetId);
@@ -252,6 +288,21 @@ export const applyCommands = (
     const widget = page.widgets.find((candidate) => candidate.id === command.widgetId);
     if (!widget) {
       throw new DocumentValidationError(`Unknown widget id: ${command.widgetId}`);
+    }
+
+    if (command.kind === "set-widget-visibility") {
+      if (command.layout === "desktop") {
+        widget.visible = command.visible;
+      } else {
+        applyMobileVisibility(widget, command.visible);
+      }
+      continue;
+    }
+
+    if (command.kind === "set-widget-locked") {
+      if (command.locked) widget.locked = true;
+      else delete widget.locked;
+      continue;
     }
 
     if (command.kind === "set-text") {
@@ -367,6 +418,63 @@ const applyReorderPagesCommand = (document: ProjectDocument, command: ReorderPag
     throw new DocumentValidationError("Page reordering contains an unknown page id");
   }
   document.pages = ordered as Page[];
+};
+
+const applyReorderWidgetsCommand = (page: Page, command: ReorderWidgetsCommand): void => {
+  const widgetIds = page.widgets.map((widget) => widget.id);
+  if (command.widgetIds.length !== widgetIds.length || new Set(command.widgetIds).size !== widgetIds.length) {
+    throw new DocumentValidationError("Layer reordering requires every widget exactly once");
+  }
+
+  const byId = new Map(page.widgets.map((widget) => [widget.id, widget]));
+  const ordered = command.widgetIds.map((id) => byId.get(id));
+  if (ordered.some((widget) => widget === undefined)) {
+    throw new DocumentValidationError("Layer reordering contains an unknown widget id");
+  }
+
+  const topZIndex = ordered.length;
+  for (const [index, widget] of (ordered as Widget[]).entries()) {
+    const zIndex = topZIndex - index;
+    if (command.layout === "desktop") {
+      widget.geometry.zIndex = zIndex;
+    } else {
+      applyMobileLayerZIndex(widget, zIndex);
+    }
+  }
+};
+
+const applyMobileLayerZIndex = (widget: Widget, zIndex: number): void => {
+  const mobile = widget.layoutOverrides.mobile;
+  if (zIndex !== widget.geometry.zIndex) {
+    widget.layoutOverrides.mobile = { ...mobile, zIndex };
+    return;
+  }
+  if (mobile?.zIndex === undefined) return;
+
+  const { zIndex: _removedZIndex, ...withoutZIndex } = mobile;
+  if (Object.keys(withoutZIndex).length > 0) {
+    widget.layoutOverrides.mobile = withoutZIndex;
+    return;
+  }
+  const { mobile: _removedMobile, ...remainingOverrides } = widget.layoutOverrides;
+  widget.layoutOverrides = remainingOverrides;
+};
+
+const applyMobileVisibility = (widget: Widget, visible: boolean): void => {
+  const mobile = widget.layoutOverrides.mobile;
+  if (visible !== widget.visible) {
+    widget.layoutOverrides.mobile = { ...mobile, visible };
+    return;
+  }
+  if (mobile?.visible === undefined) return;
+
+  const { visible: _removedVisible, ...withoutVisible } = mobile;
+  if (Object.keys(withoutVisible).length > 0) {
+    widget.layoutOverrides.mobile = withoutVisible;
+    return;
+  }
+  const { mobile: _removedMobile, ...remainingOverrides } = widget.layoutOverrides;
+  widget.layoutOverrides = remainingOverrides;
 };
 
 const assertPageWidgetIds = (page: Page): void => {

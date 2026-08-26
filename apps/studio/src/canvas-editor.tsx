@@ -501,19 +501,27 @@ export const CanvasEditor = ({
     if (disabled || commitInFlightRef.current || gestureRef.current) return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
-    const widgetIds = selectionForPointer(selectedWidgetIds, widget.id, event.shiftKey);
-    const selected = page.widgets.filter((candidate) => widgetIds.includes(candidate.id));
+    const selectedIds = selectionForPointer(selectedWidgetIds, widget.id, event.shiftKey);
+    const selected = page.widgets.filter((candidate) => selectedIds.includes(candidate.id));
     if (selected.length === 0) return;
     // Resize and rotation have an unambiguous single-object frame. A multi-
     // selection remains movable and copyable, but does not expose misleading
     // per-object transform handles.
     if (mode.kind !== "move" && selected.length !== 1) return;
+    // Lock is intentionally a movement-only guard. A locked widget can still
+    // be selected, resized, rotated, edited, copied through the clipboard,
+    // and reordered in Layers. A mixed selection moves its unlocked members.
+    const movable = mode.kind === "move"
+      ? selected.filter((candidate) => candidate.locked !== true)
+      : selected;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
     overlayRef.current?.focus();
-    onSelectionChange(widgetIds);
-    const initial = Object.fromEntries(selected.map((candidate) => [candidate.id, displayedGeometry(candidate)]));
+    onSelectionChange(selectedIds);
+    if (movable.length === 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const widgetIds = movable.map((candidate) => candidate.id);
+    const initial = Object.fromEntries(movable.map((candidate) => [candidate.id, displayedGeometry(candidate)]));
     const duplicate = mode.kind === "move" && event.altKey;
     setTransientGeometry({ geometries: initial, duplicate });
     setActiveGesture({

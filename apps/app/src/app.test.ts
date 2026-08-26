@@ -238,6 +238,22 @@ describe("App command request validation", () => {
             kind: "delete-widget",
             pageId: "page-index",
             widgetId: "home-note"
+          }, {
+            kind: "reorder-widgets",
+            pageId: "page-index",
+            layout: "desktop",
+            widgetIds: ["home-title", "home-note"]
+          }, {
+            kind: "set-widget-visibility",
+            pageId: "page-index",
+            widgetId: "home-title",
+            layout: "mobile",
+            visible: false
+          }, {
+            kind: "set-widget-locked",
+            pageId: "page-index",
+            widgetId: "home-title",
+            locked: true
           }]
         }
       });
@@ -247,7 +263,10 @@ describe("App command request validation", () => {
         { kind: "duplicate-page", newPageId: "page-copy", newWidgetIds: { "home-title": "home-title-copy" } },
         { kind: "reorder-pages", pageIds: ["page-copy", "page-index"] },
         { kind: "delete-page", pageId: "page-copy" },
-        { kind: "delete-widget", pageId: "page-index", widgetId: "home-note" }
+        { kind: "delete-widget", pageId: "page-index", widgetId: "home-note" },
+        { kind: "reorder-widgets", layout: "desktop", widgetIds: ["home-title", "home-note"] },
+        { kind: "set-widget-visibility", widgetId: "home-title", layout: "mobile", visible: false },
+        { kind: "set-widget-locked", widgetId: "home-title", locked: true }
       ]);
 
       const emptyTextStyleResponse = await app.inject({

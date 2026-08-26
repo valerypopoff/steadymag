@@ -51,6 +51,9 @@ test("the workspace screen creates collections and opens new projects in the edi
   await expect(page.getByRole("button", { name: "Preview" }).locator(".editor-preview-icon circle")).toHaveCount(1);
   await expect(page.locator('[aria-label="Canvas zoom"]')).toHaveCount(0);
   await expect(page.locator(".editor-statusbar")).toHaveCount(0);
+  await pagesButton.focus();
+  await page.keyboard.press("Shift");
+  await expect(pagesButton).toHaveCSS("outline-style", "none");
 
   for (const [control, shortcut, label, panel] of [
     ["Pages", "m", "Pages (M)", "Pages"],
@@ -63,6 +66,7 @@ test("the workspace screen creates collections and opens new projects in the edi
     await expect(page.getByText(label, { exact: true })).toBeVisible();
     await page.keyboard.press(shortcut);
     await expectPanelToMatchDock(page, ".editor-dock-left", control, panel);
+    await expect(page.getByText(label, { exact: true })).toBeHidden();
     await page.keyboard.press(shortcut);
     await expect(controlButton).toHaveAttribute("aria-pressed", "false");
   }
@@ -510,11 +514,26 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   const textId = await selectedTextFrame.getAttribute("data-selected-widget-id");
   expect(textId).toBeTruthy();
   const textCanvas = page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${textId}"]`);
+  const textHitTarget = page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${textId}"]`);
   await expect(textCanvas).toHaveText("New headline");
+  await textHitTarget.hover();
+  await expect(textHitTarget).toHaveCSS("cursor", "default");
+  await expect.poll(() => textHitTarget.evaluate((element) => getComputedStyle(element, "::after").borderTopColor)).toContain("22, 132, 255");
+  await expect.poll(() => textHitTarget.evaluate((element) => getComputedStyle(element, "::after").pointerEvents)).toBe("none");
   const textControls = page.getByLabel("Text controls");
   await expect(textControls.getByRole("button", { name: "Edit" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Align" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Rotate" })).toBeVisible();
+  await page.getByRole("button", { name: "Guides" }).click();
+  await expect(page.getByLabel("Guides")).toBeVisible();
+  await expect(selectedTextFrame).toBeVisible();
+  await page.getByRole("button", { name: "Project settings" }).click();
+  await expect(page.getByLabel("Project settings")).toBeVisible();
+  await expect(selectedTextFrame).toBeVisible();
+  await page.getByLabel("Freeform canvas").click({ position: { x: 4, y: 4 } });
+  await expect(selectedTextFrame).toHaveCount(0);
+  await textHitTarget.click();
+  await expect(selectedTextFrame).toBeVisible();
   await textControls.getByRole("button", { name: "Edit" }).hover();
   await expect(page.getByText("Edit", { exact: true })).toBeVisible();
   await textControls.getByRole("button", { name: "Align" }).hover();
@@ -539,7 +558,6 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   await textColorControls.getByLabel("Text color value").blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
 
-  const textHitTarget = page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${textId}"]`);
   await textHitTarget.dblclick();
   const wysiwygEditor = page.locator('.sm-text[data-text-editing="true"]');
   await expect(wysiwygEditor).toBeFocused();
@@ -612,6 +630,14 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   const ellipse = page.locator(`[data-canvas-widget-id="${ellipseId}"]`);
   await ellipse.click();
   await expect(page.getByLabel("Widget properties")).toBeVisible();
+  await page.getByRole("button", { name: "Layers" }).click();
+  const ellipseLayer = page.locator(`aside[aria-label="Layers"] [data-layer-id="${ellipseId}"]`);
+  await expect(ellipseLayer).toHaveClass(/is-selected/);
+  await expect(ellipseLayer.getByRole("button", { name: /^Layer: Ellipse \d+$/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(ellipseLayer.locator(".layer-icon.ellipse-symbol")).toHaveText("●");
+  await page.getByRole("button", { name: "Layers" }).click();
+  await ellipse.click();
+  await expect(page.getByLabel("Widget properties")).toBeVisible();
   await drag(page, ellipse, 30, 0);
   await expect(page.getByLabel("Widget properties")).toBeVisible();
   await drag(page, page.getByRole("button", { name: /^Resize Ellipse \d+ from east$/ }), 30, 0);
@@ -620,6 +646,9 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   await page.getByLabel("Corner radius").fill("32");
   await page.getByLabel("Corner radius").blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await page.getByRole("button", { name: "Layers" }).click();
+  await expect(ellipseLayer.locator(".layer-icon.shape-symbol")).toHaveText("■");
+  await page.getByRole("button", { name: "Layers" }).click();
 
   await page.getByRole("button", { name: "Preview" }).click();
   const previewText = page.frameLocator('iframe[title="Shared Viewer preview"]').getByText(marker);
@@ -644,6 +673,103 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   expect(fontResponse.headers()["cache-control"]).toContain("immutable");
 });
 
+test("Layers displays authored text and persists a drag-reordered visual stack", async ({ page }) => {
+  const layerText = `Layer label ${Date.now()} ${"with a deliberately long authored label ".repeat(8)}`;
+  await signIn(page);
+
+  await addWidget(page, "Text");
+  const firstFrame = page.locator('[data-selected-widget-id^="text-"]');
+  const firstId = await firstFrame.getAttribute("data-selected-widget-id");
+  expect(firstId).toBeTruthy();
+  await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${firstId}"]`).dblclick();
+  const editor = page.locator('.sm-text[data-text-editing="true"]');
+  await editor.fill(layerText);
+  await editor.press("Tab");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
+  await addWidget(page, "Text");
+  const secondFrame = page.locator('[data-selected-widget-id^="text-"]');
+  const secondId = await secondFrame.getAttribute("data-selected-widget-id");
+  expect(secondId).toBeTruthy();
+  expect(secondId).not.toBe(firstId);
+
+  await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${firstId}"]`).click({ modifiers: ["Shift"] });
+
+  await page.getByRole("button", { name: "Layers" }).click();
+  const layersPanel = page.locator('aside[aria-label="Layers"]');
+  const firstLayer = layersPanel.locator(`[data-layer-id="${firstId}"]`);
+  const secondLayer = layersPanel.locator(`[data-layer-id="${secondId}"]`);
+  await expect(firstLayer).toContainText(layerText);
+  await expect(firstLayer.locator(".layer-icon.text-symbol")).toHaveText("T");
+  await expect(firstLayer.locator(".layer-icon.text-symbol")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  const firstLayerLabel = firstLayer.getByTitle(layerText);
+  await expect(firstLayerLabel).toBeVisible();
+  await expect(firstLayerLabel).toHaveCSS("overflow", "hidden");
+  await expect(firstLayerLabel).toHaveCSS("text-overflow", "clip");
+  await expect.poll(() => firstLayerLabel.evaluate((element) => getComputedStyle(element, "::after").backgroundImage)).toContain("linear-gradient");
+  await expect(firstLayer).toHaveClass(/is-selected/);
+  await expect(secondLayer).toHaveClass(/is-selected/);
+  await expect(firstLayer.getByRole("button", { name: `Layer: ${layerText}` })).toHaveAttribute("aria-pressed", "true");
+
+  await page.locator(".canvas-editor-overlay").click({ position: { x: 2, y: 2 } });
+  await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${secondId}"]`).click();
+  await expect(layersPanel).toBeVisible();
+  await expect(firstLayer).not.toHaveClass(/is-selected/);
+  await expect(secondLayer).toHaveClass(/is-selected/);
+
+  await dragLayerRow(page, firstLayer, secondLayer, { x: 24, y: 8 }, async () => {
+    await expect(layersPanel.locator(".layer-panel-row").first()).toHaveAttribute("data-layer-id", firstId!);
+    await expect(firstLayer).toHaveClass(/is-dragging/);
+    await expect.poll(() => firstLayer.evaluate((element) => getComputedStyle(element).transform)).not.toBe("none");
+  });
+  await expect(page.getByRole("status")).toContainText("Layer order saved.");
+  await expect(layersPanel.locator(".layer-panel-row").first()).toHaveAttribute("data-layer-id", firstId!);
+  await expect.poll(async () => {
+    const [firstZIndex, secondZIndex] = await Promise.all([firstId, secondId].map(async (id) => Number.parseInt(await page.locator(
+      `.canvas-editor-stage .sm-text[data-widget-id="${id}"]`
+    ).evaluate((element) => getComputedStyle(element).zIndex), 10)));
+    return firstZIndex > secondZIndex;
+  }).toBe(true);
+
+  await dragLayerRow(page, firstLayer, secondLayer, { x: 24, y: 52 }, async () => {
+    await expect(layersPanel.locator(".layer-panel-row").first()).toHaveAttribute("data-layer-id", secondId!);
+  });
+  await expect(page.getByRole("status")).toContainText("Layer order saved.");
+  await expect(layersPanel.locator(".layer-panel-row").first()).toHaveAttribute("data-layer-id", secondId!);
+  await expect.poll(async () => {
+    const [firstZIndex, secondZIndex] = await Promise.all([firstId, secondId].map(async (id) => Number.parseInt(await page.locator(
+      `.canvas-editor-stage .sm-text[data-widget-id="${id}"]`
+    ).evaluate((element) => getComputedStyle(element).zIndex), 10)));
+    return secondZIndex > firstZIndex;
+  }).toBe(true);
+
+  await firstLayer.hover();
+  await expect(firstLayer).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await firstLayer.getByRole("button", { name: `Hide ${layerText}` }).click();
+  await expect(page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${firstId}"]`)).toHaveCount(0);
+  await firstLayer.hover();
+  await firstLayer.getByRole("button", { name: `Show ${layerText}` }).click();
+  await expect(page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${firstId}"]`)).toHaveCount(1);
+  await firstLayer.hover();
+  const lockLayer = firstLayer.getByRole("button", { name: `Lock ${layerText}` });
+  await lockLayer.click();
+  await expect(lockLayer).toHaveAttribute("aria-pressed", "true");
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Layers" })).toBeVisible();
+  await page.getByRole("button", { name: "Layers" }).click();
+  await expect(page.locator('aside[aria-label="Layers"] .layer-panel-row').first()).toHaveAttribute("data-layer-id", secondId!);
+  const reloadedFirstLayer = page.locator(`aside[aria-label="Layers"] [data-layer-id="${firstId}"]`);
+  await reloadedFirstLayer.hover();
+  await expect(reloadedFirstLayer.getByRole("button", { name: `Unlock ${layerText}` })).toHaveAttribute("aria-pressed", "true");
+
+  const lockedTarget = page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${firstId}"]`);
+  await lockedTarget.click();
+  const initialPosition = await lockedTarget.evaluate((element) => ({ left: element.style.left, top: element.style.top }));
+  await drag(page, lockedTarget, 90, 45);
+  await expect.poll(() => lockedTarget.evaluate((element) => ({ left: element.style.left, top: element.style.top }))).toEqual(initialPosition);
+});
+
 test("an uploaded picture stays private until publish and renders from local media afterwards", async ({ page, request }) => {
   const alt = `Aurora study ${Date.now()}`;
   await signIn(page);
@@ -657,6 +783,17 @@ test("an uploaded picture stays private until publish and renders from local med
   await expect(page.getByRole("status")).toContainText("Image ready");
   await page.getByRole("button", { name: /Use image 2 × 2/ }).first().click();
   await expect(page.getByRole("status")).toContainText("added to the desktop layout");
+
+  const pictureFrame = page.locator('[data-selected-widget-id^="picture-"]');
+  const pictureId = await pictureFrame.getAttribute("data-selected-widget-id");
+  expect(pictureId).toBeTruthy();
+  await page.getByRole("button", { name: "Layers" }).click();
+  const pictureLayer = page.locator(`aside[aria-label="Layers"] [data-layer-id="${pictureId}"]`);
+  await expect(pictureLayer).toHaveClass(/is-selected/);
+  await expect(pictureLayer.getByRole("button", { name: /^Layer: Image \d+$/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(pictureLayer.locator(".layer-icon.picture-symbol")).toHaveText("▧");
+  await page.getByRole("button", { name: "Layers" }).click();
+  await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${pictureId}"]`).click();
 
   const decorative = page.getByLabel("Decorative image");
   await decorative.click();
@@ -1495,6 +1632,27 @@ const drag = async (
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + deltaX, startY + deltaY, { steps: 8 });
+  await page.mouse.up();
+};
+
+const dragLayerRow = async (
+  page: import("@playwright/test").Page,
+  source: import("@playwright/test").Locator,
+  target: import("@playwright/test").Locator,
+  targetPosition: { x: number; y: number },
+  whileDragging?: () => Promise<void>
+): Promise<void> => {
+  await source.scrollIntoViewIfNeeded();
+  await target.scrollIntoViewIfNeeded();
+  const [sourceBox, targetBox] = await Promise.all([source.boundingBox(), target.boundingBox()]);
+  expect(sourceBox).not.toBeNull();
+  expect(targetBox).not.toBeNull();
+  const startX = sourceBox!.x + sourceBox!.width / 2;
+  const startY = sourceBox!.y + sourceBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(targetBox!.x + targetPosition.x, targetBox!.y + targetPosition.y, { steps: 8 });
+  if (whileDragging) await whileDragging();
   await page.mouse.up();
 };
 

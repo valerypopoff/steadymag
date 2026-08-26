@@ -1706,21 +1706,35 @@ home button and subdued translucent-gray Readymag-style casing. The browser
 suite measures this invariant for Pages, Devices, Layers, Widgets, Guides, and
 Project settings, then proves that a Canvas click dismisses the transient panel.
 
-**Selected-widget contextual-control contract:** all current and future widget
-inspectors must treat pointer-down on their own selected widget hit target or
-selection frame as a continuation, never an outside click. Therefore clicking,
-moving, rotating, or resizing a selected widget keeps its active settings
-widget open. Selecting a different widget, a blank-canvas click, or unrelated
-editor chrome changes context and dismisses it. This is centralized through the
-stable Canvas `data-canvas-widget-id` / `data-selected-widget-id` markers rather
-than reimplemented by individual Text, Shape, Picture, or future widget panels.
+**Selected-widget contextual-control contract:** Canvas selection is owned only
+by Canvas interactions: another Canvas widget replaces it and blank Canvas
+clears it. All dock buttons, floating settings panels, and their controls must
+preserve the existing selection. Widget inspectors additionally treat
+pointer-down on their own selected widget hit target or selection frame as a
+continuation, never an outside click; clicking, moving, rotating, or resizing a
+selected widget keeps its active settings widget open. Unrelated editor chrome
+may replace or dismiss panels but never deselects Canvas widgets. This is
+centralized through the stable Canvas `data-canvas-widget-id` /
+`data-selected-widget-id` markers rather than reimplemented by individual Text,
+Shape, Picture, or future widget panels.
 
 - **Pages** lists and selects real ordered pages; it creates a blank page,
   saves title and custom-URL edits, duplicates, deletes whenever another page
   remains, and accepts drag reordering.
 - **Devices** switches the real Desktop base layout and sparse Mobile override.
-- **Layers** lists real widgets by z-index and selects them; reorder, locking,
-  grouping, hide, duplicate, and delete remain roadmap work.
+- **Layers** lists real widgets in front-to-back z-index order and selects them.
+  Its actual widget row follows the pointer and reorders live as it crosses a
+  row midpoint, then persists the complete active-layout stack atomically on
+  release; no native drag-image ghost is used;
+  text rows show their authored text rather than generic labels, clipping long
+  labels under a short surface-matched fade rather than allowing panel overflow.
+  Hover reveals controls without adding a row background; those controls persist
+  active-layout visibility and a widget movement lock: locked widgets
+  cannot Canvas-drag or Alt-drag-copy, but remain otherwise editable. Grouping,
+  duplicate/delete actions, and explicit raise/lower controls remain roadmap
+  work. The panel mirrors Canvas selection for Text, Shape, and Picture,
+  including multi-selection, with a solid row highlight and remains open while
+  its selected Canvas rows change.
 - **Widgets** creates working Text, Picture, Rectangle, and Ellipse widgets.
   A saved creation becomes the Canvas selection and is brought into the current
   editor viewport, so a new Text widget cannot appear to be missing on a tall

@@ -78,6 +78,25 @@ const DeleteWidgetCommandBody = Type.Object({
   pageId: Type.String({ minLength: 1 }),
   widgetId: Type.String({ minLength: 1 })
 });
+const ReorderWidgetsCommandBody = Type.Object({
+  kind: Type.Literal("reorder-widgets"),
+  pageId: Type.String({ minLength: 1 }),
+  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
+  widgetIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })
+});
+const SetWidgetVisibilityCommandBody = Type.Object({
+  kind: Type.Literal("set-widget-visibility"),
+  pageId: Type.String({ minLength: 1 }),
+  widgetId: Type.String({ minLength: 1 }),
+  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
+  visible: Type.Boolean()
+});
+const SetWidgetLockedCommandBody = Type.Object({
+  kind: Type.Literal("set-widget-locked"),
+  pageId: Type.String({ minLength: 1 }),
+  widgetId: Type.String({ minLength: 1 }),
+  locked: Type.Boolean()
+});
 const CreatePageCommandBody = Type.Object({
   kind: Type.Literal("create-page"),
   page: PageSchema
@@ -178,6 +197,9 @@ const CommandsBody = Type.Object({
   commands: Type.Array(Type.Union([
     CreateWidgetCommandBody,
     DeleteWidgetCommandBody,
+    ReorderWidgetsCommandBody,
+    SetWidgetVisibilityCommandBody,
+    SetWidgetLockedCommandBody,
     CreatePageCommandBody,
     SetPageDetailsCommandBody,
     DuplicatePageCommandBody,

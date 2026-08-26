@@ -556,6 +556,102 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Duplicate page slug: index"));
   });
 
+  it("reorders the complete visual stack atomically for the selected layout", () => {
+    const document = createDocument();
+    const desktopOrder = ["home-image", "home-field", "home-orb", "home-title", "home-note"];
+    const desktop = applyCommands(document, [{
+      kind: "reorder-widgets",
+      pageId: "page-index",
+      layout: "desktop",
+      widgetIds: desktopOrder
+    }]);
+
+    expect(resolvePage(desktop, "index", "desktop").widgets.map((widget) => widget.id)).toEqual([...desktopOrder].reverse());
+    expect(desktop.pages[0]!.widgets.find((widget) => widget.id === "home-image")?.geometry.zIndex).toBe(5);
+    expect(desktop.pages[0]!.widgets.find((widget) => widget.id === "home-note")?.geometry.zIndex).toBe(1);
+
+    const matchingMobile = applyCommands(desktop, [{
+      kind: "reorder-widgets",
+      pageId: "page-index",
+      layout: "mobile",
+      widgetIds: desktopOrder
+    }]);
+    const matchingTitle = matchingMobile.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    expect(matchingTitle?.layoutOverrides.mobile?.zIndex).toBeUndefined();
+    expect(matchingTitle?.layoutOverrides.mobile?.x).toBe(24);
+
+    const mobileOrder = ["home-title", "home-note", "home-orb", "home-field", "home-image"];
+    const mobile = applyCommands(matchingMobile, [{
+      kind: "reorder-widgets",
+      pageId: "page-index",
+      layout: "mobile",
+      widgetIds: mobileOrder
+    }]);
+
+    expect(resolvePage(mobile, "index", "desktop").widgets.map((widget) => widget.id)).toEqual([...desktopOrder].reverse());
+    expect(resolvePage(mobile, "index", "mobile").widgets.map((widget) => widget.id)).toEqual([...mobileOrder].reverse());
+    expect(mobile.pages[0]!.widgets.find((widget) => widget.id === "home-title")?.layoutOverrides.mobile?.zIndex).toBe(5);
+    const hiddenMobile = applyCommands(mobile, [{
+      kind: "set-widget-visibility",
+      pageId: "page-index",
+      widgetId: "home-title",
+      layout: "mobile",
+      visible: false
+    }, {
+      kind: "set-widget-locked",
+      pageId: "page-index",
+      widgetId: "home-title",
+      locked: true
+    }]);
+    const hiddenTitle = hiddenMobile.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    expect(resolvePage(hiddenMobile, "index", "desktop").widgets.some((widget) => widget.id === "home-title")).toBe(true);
+    expect(resolvePage(hiddenMobile, "index", "mobile").widgets.some((widget) => widget.id === "home-title")).toBe(false);
+    expect(hiddenTitle?.visible).toBe(true);
+    expect(hiddenTitle?.layoutOverrides.mobile?.visible).toBe(false);
+    expect(hiddenTitle?.locked).toBe(true);
+
+    const restoredMobile = applyCommands(hiddenMobile, [{
+      kind: "set-widget-visibility",
+      pageId: "page-index",
+      widgetId: "home-title",
+      layout: "mobile",
+      visible: true
+    }, {
+      kind: "set-widget-locked",
+      pageId: "page-index",
+      widgetId: "home-title",
+      locked: false
+    }]);
+    const restoredTitle = restoredMobile.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    expect(restoredTitle?.layoutOverrides.mobile?.visible).toBeUndefined();
+    expect(restoredTitle?.layoutOverrides.mobile?.zIndex).toBe(5);
+    expect(restoredTitle?.locked).toBeUndefined();
+
+    const hiddenDesktop = applyCommands(restoredMobile, [{
+      kind: "set-widget-visibility",
+      pageId: "page-index",
+      widgetId: "home-title",
+      layout: "desktop",
+      visible: false
+    }]);
+    expect(resolvePage(hiddenDesktop, "index", "desktop").widgets.some((widget) => widget.id === "home-title")).toBe(false);
+    expect(hiddenDesktop.pages[0]!.widgets.find((widget) => widget.id === "home-title")?.visible).toBe(false);
+    const restoredDesktop = applyCommands(hiddenDesktop, [{
+      kind: "set-widget-visibility",
+      pageId: "page-index",
+      widgetId: "home-title",
+      layout: "desktop",
+      visible: true
+    }]);
+    expect(resolvePage(restoredDesktop, "index", "desktop").widgets.some((widget) => widget.id === "home-title")).toBe(true);
+    expect(() => applyCommands(document, [{
+      kind: "reorder-widgets",
+      pageId: "page-index",
+      layout: "desktop",
+      widgetIds: ["home-title"]
+    }])).toThrow(new DocumentValidationError("Layer reordering requires every widget exactly once"));
+  });
+
   it("rejects duplicate identity keys before commands can address the wrong element", () => {
     const document = createDocument();
     const page = document.pages[0]!;
