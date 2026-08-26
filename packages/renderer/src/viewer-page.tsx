@@ -6,8 +6,10 @@ import type {
   PictureAssetManifestEntry,
   ResolvedPage,
   ResolvedWidget,
+  TextColorRange,
   VideoAssetManifestEntry
 } from "@steadymag/document-model";
+import { compactTextColorRanges } from "@steadymag/document-model";
 import { fontFaceCss, getFont } from "@steadymag/font-catalog";
 
 export interface ViewerPageProps {
@@ -28,8 +30,14 @@ export interface ViewerPageProps {
 export interface ViewerTextEditor {
   widgetId: string;
   onCancel: () => void;
-  onCommit: (text: string) => void;
-  onInput?: (text: string) => void;
+  onCommit: (value: TextEditorValue) => void;
+  onInput?: (value: TextEditorValue) => void;
+}
+
+/** The canonical plain-text-plus-colour-ranges payload emitted by WYSIWYG mode. */
+export interface TextEditorValue {
+  text: string;
+  colorRanges: TextColorRange[];
 }
 
 export type AssetUrlFor = (asset: PictureAssetManifestEntry, width: number) => string;
@@ -221,13 +229,13 @@ const Widget = ({
       <Tag
         aria-label={isEditing ? `Edit ${widget.name}` : undefined}
         className={`sm-widget sm-text${isEditing ? " is-editing" : ""}`}
-        contentEditable={isEditing ? "plaintext-only" : undefined}
+        contentEditable={isEditing || undefined}
         data-canvas-widget-id={isEditing ? widget.id : undefined}
         data-text-editing={isEditing ? "true" : undefined}
         data-widget-id={widget.id}
         lang={widget.content.language}
-        onBlur={isEditing ? (event) => textEditor.onCommit(editableTextFrom(event.currentTarget)) : undefined}
-        onInput={isEditing ? (event) => textEditor.onInput?.(editableTextFrom(event.currentTarget)) : undefined}
+        onBlur={isEditing ? (event) => textEditor.onCommit(editableTextValueFrom(event.currentTarget)) : undefined}
+        onInput={isEditing ? (event) => textEditor.onInput?.(editableTextValueFrom(event.currentTarget)) : undefined}
         onKeyDown={isEditing ? (event) => {
           if (event.key === "Escape") {
             event.preventDefault();
@@ -241,7 +249,7 @@ const Widget = ({
         onPaste={isEditing ? (event) => {
           event.preventDefault();
           insertPlainText(event.currentTarget, event.clipboardData.getData("text/plain"));
-          textEditor.onInput?.(editableTextFrom(event.currentTarget));
+          textEditor.onInput?.(editableTextValueFrom(event.currentTarget));
         } : undefined}
         spellCheck={isEditing || undefined}
         style={{
@@ -263,7 +271,7 @@ const Widget = ({
         }}
         suppressContentEditableWarning={isEditing}
       >
-        {widget.content.text}
+        <TextColorContent colorRanges={widget.content.colorRanges} text={widget.content.text} />
       </Tag>
     );
   }
@@ -303,8 +311,77 @@ const Widget = ({
   );
 };
 
-const editableTextFrom = (element: HTMLElement): string =>
-  element.innerText.replace(/\r\n?/g, "\n");
+const TextColorContent = ({ colorRanges, text }: { colorRanges: readonly TextColorRange[] | undefined; text: string }) => {
+  const ranges = colorRanges ?? [];
+  const boundaries = [...new Set([0, text.length, ...ranges.flatMap((range) => [range.start, range.end])])]
+    .filter((boundary) => boundary >= 0 && boundary <= text.length)
+    .sort((left, right) => left - right);
+  return <>{boundaries.slice(0, -1).map((start, index) => {
+    const end = boundaries[index + 1]!;
+    const color = ranges.find((range) => range.start <= start && range.end >= end)?.color;
+    const value = text.slice(start, end);
+    return color ? <span data-sm-text-color={color} key={`${start}-${end}`} style={{ color }}>{value}</span> : value;
+  })}</>;
+};
+
+/**
+ * Serializes a browser-owned contenteditable subtree back to the document
+ * model.  Browsers represent Enter as either a `<br>` or a block element;
+ * `textContent` drops that distinction, so use the same newline-aware walk
+ * for edits and selection offsets.
+ */
+export const textEditorValueFromNodes = (nodes: Iterable<Node>): TextEditorValue => {
+  let text = "";
+  const ranges: TextColorRange[] = [];
+  let offset = 0;
+
+  const append = (value: string, color: string | undefined): void => {
+    if (!value) return;
+    const normalized = value.replace(/\r\n?/g, "\n");
+    if (color) ranges.push({ start: offset, end: offset + normalized.length, color });
+    text += normalized;
+    offset += normalized.length;
+  };
+
+  const visit = (node: Node, inheritedColor: string | undefined): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      append(node.textContent ?? "", inheritedColor);
+      return;
+    }
+    if (!(node instanceof HTMLElement)) {
+      for (const child of node.childNodes) visit(child, inheritedColor);
+      return;
+    }
+    const color = node.dataset.smTextColor ?? inheritedColor;
+    if (node.tagName === "BR") {
+      append("\n", color);
+      return;
+    }
+    if (isTextEditorBlock(node) && text.length > 0 && !text.endsWith("\n")) append("\n", color);
+    for (const child of node.childNodes) visit(child, color);
+  };
+  for (const node of nodes) visit(node, undefined);
+  return { text, colorRanges: compactTextColorRanges(ranges) };
+};
+
+/** Returns a DOM selection boundary in the same character space as saved text. */
+export const textEditorOffsetBefore = (root: HTMLElement, boundaryNode: Node, boundaryOffset: number): number | null => {
+  if (!root.contains(boundaryNode)) return null;
+  const range = root.ownerDocument.createRange();
+  try {
+    range.selectNodeContents(root);
+    range.setEnd(boundaryNode, boundaryOffset);
+    return textEditorValueFromNodes(range.cloneContents().childNodes).text.length;
+  } catch {
+    return null;
+  }
+};
+
+const editableTextValueFrom = (element: HTMLElement): TextEditorValue => textEditorValueFromNodes(element.childNodes);
+
+const textEditorBlockTags = new Set(["DIV", "P", "LI"]);
+
+const isTextEditorBlock = (element: HTMLElement): boolean => textEditorBlockTags.has(element.tagName);
 
 const insertPlainText = (element: HTMLElement, text: string): void => {
   const selection = element.ownerDocument.defaultView?.getSelection();

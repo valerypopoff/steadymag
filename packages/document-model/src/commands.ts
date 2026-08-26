@@ -11,11 +11,13 @@ import type {
   ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
+  TextColorRange,
   TextWidget,
   Widget
 } from "./types.js";
 import { editableGeometryToggleProperties, geometryPatchProperties, normalizeRotation, type GeometryPatch } from "./geometry.js";
 import { DocumentValidationError, validateProjectDocument } from "./resolve.js";
+import { assertTextColorRanges, compactTextColorRanges } from "./text-colors.js";
 
 export {
   editableGeometryProperties,
@@ -30,6 +32,8 @@ export interface SetTextCommand {
   pageId: string;
   widgetId: string;
   text: string;
+  /** Replaces the optional inline colour overrides alongside the edited text. */
+  colorRanges?: TextColorRange[];
 }
 
 export interface CreateWidgetCommand {
@@ -255,6 +259,19 @@ export const applyCommands = (
         throw new DocumentValidationError("Only Text widgets accept set-text commands");
       }
       widget.content.text = command.text;
+      if (command.colorRanges === undefined) {
+        // A legacy whole-text edit has no reliable character mapping, so it
+        // intentionally returns to the widget's base color rather than
+        // retaining stale offsets.
+        delete widget.content.colorRanges;
+      } else {
+        try {
+          assertTextColorRanges(command.colorRanges, command.text.length);
+        } catch (error) {
+          throw new DocumentValidationError(error instanceof Error ? error.message : "Invalid text colour ranges");
+        }
+        widget.content.colorRanges = compactTextColorRanges(command.colorRanges);
+      }
       continue;
     }
 

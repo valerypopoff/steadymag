@@ -7,6 +7,7 @@ import {
   ProjectDocumentSchema
 } from "./types.js";
 import { resolvePageUnchecked } from "./resolve-page.js";
+import { assertTextColorRanges } from "./text-colors.js";
 
 export { resolveWidget } from "./resolve-page.js";
 
@@ -43,6 +44,13 @@ export const validateProjectDocument: (document: unknown) => asserts document is
         throw new DocumentValidationError(`Duplicate widget id on page ${page.id}: ${widget.id}`);
       }
       widgetIds.add(widget.id);
+      if (widget.type === "text" && widget.content.colorRanges !== undefined) {
+        try {
+          assertTextColorRanges(widget.content.colorRanges, widget.content.text.length);
+        } catch (error) {
+          throw new DocumentValidationError(error instanceof Error ? error.message : "Invalid text colour ranges");
+        }
+      }
     }
   }
 };

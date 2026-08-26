@@ -15,14 +15,17 @@ import type {
   ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
+  TextColorRange,
   ShapeStylePatch,
   TextWidget,
   TextStylePatch,
   Widget
 } from "@steadymag/document-model";
+import { recolorTextRange } from "@steadymag/document-model";
 import { editableGeometryProperties } from "@steadymag/document-model/geometry";
 import { resolvePageUnchecked } from "@steadymag/document-model/resolve-page";
 import { fontCatalog, getFont } from "@steadymag/font-catalog";
+import { textEditorOffsetBefore } from "@steadymag/renderer";
 
 import { CanvasEditor } from "./canvas-editor.js";
 import { createClientId } from "./client-id.js";
@@ -48,7 +51,7 @@ type SurfaceMode = "canvas" | "preview";
 type PreviewPanel = "settings" | "share" | null;
 type PreviewDevice = "desktop" | "tablet" | "mobile";
 type NewWidgetType = "text" | "rectangle" | "ellipse";
-type TextControl = "edit" | "align" | "rotate" | null;
+type TextControl = "edit-menu" | "typography" | "edit-align" | "text-color" | "align" | "rotate" | null;
 type EditorPanel = "pages" | "devices" | "layers" | "widgets" | "background" | "guides" | "settings" | "inspector" | null;
 type EditorDockIconName = "pages" | "devices" | "layers" | "widgets";
 type EditorUtilityDockIconName = "guides" | "settings";
@@ -70,6 +73,11 @@ interface VideoAsset {
 interface BackgroundPreview {
   pageId: string;
   background: PageBackground;
+}
+
+interface TextSelectionRange {
+  start: number;
+  end: number;
 }
 
 interface PreviewOptions {
@@ -111,6 +119,15 @@ const isSelectedWidgetCanvasInteraction = (target: Element, selectedWidgetIds: r
   return widgetId !== undefined && selectedWidgetIds.includes(widgetId);
 };
 
+// Canvas-level shortcuts are intentionally dormant while a native field or the
+// direct WYSIWYG text surface owns the keyboard. This keeps navigation
+// shortcuts discoverable without turning ordinary content entry into commands.
+const isEditableKeyboardTarget = (target: EventTarget | null): boolean => {
+  if (!(target instanceof Element)) return false;
+  const editable = target.closest<HTMLElement>("input, textarea, select, [contenteditable]");
+  return editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement || editable instanceof HTMLSelectElement || editable?.isContentEditable === true;
+};
+
 const selectedWidgetType = (widgets: readonly Widget[]): Widget["type"] | null => {
   const first = widgets[0];
   return first && widgets.every((widget) => widget.type === first.type) ? first.type : null;
@@ -120,9 +137,9 @@ const isTextWidget = (widget: Widget): widget is TextWidget => widget.type === "
 const isShapeWidget = (widget: Widget): widget is ShapeWidget => widget.type === "shape";
 const isPictureWidget = (widget: Widget): widget is PictureWidget => widget.type === "picture";
 
-const EditorDockIcon = ({ name }: { name: EditorDockIconName }) => {
+const EditorDockIcon = ({ name, pageCount = 1 }: { name: EditorDockIconName; pageCount?: number }) => {
   if (name === "pages") {
-    return <span aria-hidden="true" className="editor-dock-icon editor-dock-icon-pages"><span>1</span></span>;
+    return <span aria-hidden="true" className="editor-dock-icon editor-dock-icon-pages"><span className={pageCount > 9 ? "is-compact" : undefined}>{pageCount}</span></span>;
   }
 
   if (name === "devices") {
@@ -144,6 +161,9 @@ const EditorUtilityDockIcon = ({ name }: { name: EditorUtilityDockIconName }) =>
 };
 
 const EditorPreviewIcon = () => <svg aria-hidden="true" className="editor-preview-icon" viewBox="0 0 36 36"><path d="M3.5 18s5.4-9 14.5-9 14.5 9 14.5 9-5.4 9-14.5 9S3.5 18 3.5 18Z" /><circle cx="18" cy="18" r="5.5" /></svg>;
+
+const EditorControlTip = ({ label, position = "top" }: { label: string; position?: "top" | "left" }) =>
+  <span aria-hidden="true" className={`editor-control-tip editor-control-tip-${position}`}>{label}</span>;
 
 const PreviewSettingsIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m12.7 4.8 14.6 0 7.3 7.3v15.8l-7.3 7.3H12.7l-7.3-7.3V12.1l7.3-7.3Z" /><path d="M10.2 20s3.6-5.5 9.8-5.5 9.8 5.5 9.8 5.5-3.6 5.5-9.8 5.5-9.8-5.5-9.8-5.5Z" /><circle cx="20" cy="20" r="3.1" /></svg>;
 const PreviewShareIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="M20 30V5" /><path d="m11.5 13.5L20 5l8.5 8.5" /><path d="M8 19.5v13h24v-13" /></svg>;
@@ -215,6 +235,24 @@ export const StudioApp = () => {
     [resolvedPage, widgetId]
   );
 
+  const enterPreview = (): void => {
+    setWidgetId(null);
+    setSelectedWidgetIds([]);
+    setEditorPanel(null);
+    setAssetTrayTarget(undefined);
+    setBackgroundAssetMode(null);
+    setBackgroundPanelTab(null);
+    setBackgroundPreview(null);
+    setPreviewPanel(null);
+    setPreviewDevice(layout === "mobile" ? "mobile" : "desktop");
+    setSurfaceMode("preview");
+  };
+
+  const exitPreview = (): void => {
+    setPreviewPanel(null);
+    setSurfaceMode("canvas");
+  };
+
   useEffect(() => {
     void initialise();
   }, []);
@@ -271,6 +309,40 @@ export const StudioApp = () => {
     if (widgetId !== primaryWidgetId) setWidgetId(primaryWidgetId);
     if (!primaryWidgetId) setTextControl(null);
   }, [page, selectedWidgetIds, widgetId]);
+
+  useEffect(() => {
+    const toggleDockPanelFromShortcut = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        !identity ||
+        !routeProjectId ||
+        !project ||
+        isEditableKeyboardTarget(event.target)
+      ) return;
+
+      if (event.key.toLowerCase() === "p") {
+        if (surfaceMode !== "canvas" && surfaceMode !== "preview") return;
+        event.preventDefault();
+        if (surfaceMode === "canvas") enterPreview();
+        else exitPreview();
+        return;
+      }
+
+      if (surfaceMode !== "canvas") return;
+      const panel = ({ m: "pages", d: "devices", q: "layers", w: "widgets" } as const)[event.key.toLowerCase()];
+      if (!panel) return;
+      event.preventDefault();
+      setEditorPanel((current) => current === panel ? null : panel);
+    };
+
+    window.addEventListener("keydown", toggleDockPanelFromShortcut);
+    return () => window.removeEventListener("keydown", toggleDockPanelFromShortcut);
+  }, [identity, layout, project, routeProjectId, surfaceMode]);
 
   useEffect(() => {
     if (widget?.type !== "text") return;
@@ -717,8 +789,8 @@ export const StudioApp = () => {
     void save({ kind: "set-project-color-library", colorLibrary });
   };
 
-  const createWidget = async (type: NewWidgetType): Promise<void> => {
-    if (!page || !resolvedPage || !project) return;
+  const createWidget = async (type: NewWidgetType, pastedText?: string): Promise<string | null> => {
+    if (!page || !resolvedPage || !project) return null;
     const widget = makeWidget({
       type,
       language: project.draftDocument.settings.language,
@@ -728,15 +800,23 @@ export const StudioApp = () => {
       zIndex: Math.max(0, ...page.widgets.map((candidate) => candidate.geometry.zIndex)) + 1,
       ordinal: page.widgets.filter((candidate) => candidate.type === (type === "text" ? "text" : "shape")).length
     });
+    if (type === "text" && pastedText !== undefined && widget.type === "text") {
+      widget.content = { ...widget.content, text: pastedText, colorRanges: [] };
+    }
     if (await save({ kind: "create-widget", pageId: page.id, widget })) {
       setWidgetId(widget.id);
       setSelectedWidgetIds([widget.id]);
       setRevealWidgetId(widget.id);
       setEditorPanel(type === "text" ? null : "inspector");
       setTextControl(null);
-      setNotice(`${widget.name} added to the ${layout} layout.`);
+      setNotice(pastedText === undefined ? `${widget.name} added to the ${layout} layout.` : "Text pasted.");
+      return widget.id;
     }
+    return null;
   };
+
+  const pasteTextAsWidget = async ({ pageId: targetPageId, text }: { pageId: string; text: string }): Promise<string | null> =>
+    page?.id === targetPageId ? createWidget("text", text) : null;
 
   const openAssetTray = async (target: string | null): Promise<void> => {
     if (busy) return;
@@ -975,22 +1055,6 @@ export const StudioApp = () => {
   const previewUrlFor = (candidate: ProjectDocument["pages"][number]): string =>
     `/api/preview/${project.id}/${candidate.slug}?layout=${previewLayout}&revision=${project.draftVersion}`;
   const previewPages = previewOptions.stackPages ? project.draftDocument.pages : [page];
-  const enterPreview = (): void => {
-    setWidgetId(null);
-    setSelectedWidgetIds([]);
-    setEditorPanel(null);
-    setAssetTrayTarget(undefined);
-    setBackgroundAssetMode(null);
-    setBackgroundPanelTab(null);
-    setBackgroundPreview(null);
-    setPreviewPanel(null);
-    setPreviewDevice(layout === "mobile" ? "mobile" : "desktop");
-    setSurfaceMode("preview");
-  };
-  const exitPreview = (): void => {
-    setPreviewPanel(null);
-    setSurfaceMode("canvas");
-  };
   const setPreviewOption = (key: keyof PreviewOptions, value: boolean): void => {
     setPreviewOptions((current) => ({ ...current, [key]: value }));
   };
@@ -1087,11 +1151,12 @@ export const StudioApp = () => {
               onCommit={saveGeometryPatches}
               onDelete={deleteWidgets}
               onDuplicate={duplicateWidgets}
+              onPasteText={pasteTextAsWidget}
               onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
                 savePageLayout(targetPageId, targetLayout, { minHeight })
               }
-              onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text }) =>
-                save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text })
+              onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges }) =>
+                save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges })
               }
               onSelectionChange={selectWidgetIds}
               page={resolvedPage}
@@ -1114,18 +1179,18 @@ export const StudioApp = () => {
         </section>
       </section>
 
-      <button aria-label="Back to projects" className="editor-home-button" onClick={navigateHome} type="button">S</button>
+      <button aria-label="Back to projects" className="editor-home-button" onClick={navigateHome} type="button">S<EditorControlTip label="Projects" /></button>
 
       <nav aria-label="Editor panels" className="editor-dock editor-dock-left">
-        <button aria-label="Pages" aria-pressed={editorPanel === "pages"} onClick={() => togglePanel("pages")} type="button"><EditorDockIcon name="pages" /></button>
-        <button aria-label="Devices" aria-pressed={editorPanel === "devices"} onClick={() => togglePanel("devices")} type="button"><EditorDockIcon name="devices" /></button>
-        <button aria-label="Layers" aria-pressed={editorPanel === "layers"} onClick={() => togglePanel("layers")} type="button"><EditorDockIcon name="layers" /></button>
-        <button aria-label="Widgets" aria-pressed={editorPanel === "widgets"} onClick={() => togglePanel("widgets")} type="button"><EditorDockIcon name="widgets" /></button>
+        <button aria-label="Pages" aria-pressed={editorPanel === "pages"} onClick={() => togglePanel("pages")} type="button"><EditorDockIcon name="pages" pageCount={project.draftDocument.pages.length} /><EditorControlTip label="Pages (M)" /></button>
+        <button aria-label="Devices" aria-pressed={editorPanel === "devices"} onClick={() => togglePanel("devices")} type="button"><EditorDockIcon name="devices" /><EditorControlTip label="Devices (D)" /></button>
+        <button aria-label="Layers" aria-pressed={editorPanel === "layers"} onClick={() => togglePanel("layers")} type="button"><EditorDockIcon name="layers" /><EditorControlTip label="Layers (Q)" /></button>
+        <button aria-label="Widgets" aria-pressed={editorPanel === "widgets"} onClick={() => togglePanel("widgets")} type="button"><EditorDockIcon name="widgets" /><EditorControlTip label="Add widget (W)" /></button>
       </nav>
 
       <nav aria-label="Canvas tools" className="editor-dock editor-dock-right">
-        <button aria-label="Guides" aria-pressed={editorPanel === "guides"} onClick={() => { setSurfaceMode("canvas"); togglePanel("guides"); }} type="button"><EditorUtilityDockIcon name="guides" /></button>
-        <button aria-label="Project settings" aria-pressed={editorPanel === "settings"} onClick={() => togglePanel("settings")} type="button"><EditorUtilityDockIcon name="settings" /></button>
+        <button aria-label="Guides" aria-pressed={editorPanel === "guides"} onClick={() => { setSurfaceMode("canvas"); togglePanel("guides"); }} type="button"><EditorUtilityDockIcon name="guides" /><EditorControlTip label="Grid and Layout" /></button>
+        <button aria-label="Project settings" aria-pressed={editorPanel === "settings"} onClick={() => togglePanel("settings")} type="button"><EditorUtilityDockIcon name="settings" /><EditorControlTip label="Project settings" /></button>
       </nav>
       <button
         aria-label="Preview"
@@ -1133,7 +1198,7 @@ export const StudioApp = () => {
         className="editor-preview-button"
         onClick={enterPreview}
         type="button"
-      ><EditorPreviewIcon /></button>
+      ><EditorPreviewIcon /><EditorControlTip label="Preview (P)" /></button>
 
       {editorPanel === "pages" && (
         <aside aria-label="Pages" className="editor-floating-panel editor-panel-left panel-origin-pages pages-panel">
@@ -1251,7 +1316,7 @@ export const StudioApp = () => {
       {editorPanel === "background" && (
         <aside aria-label="Page background" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers background-panel">
           <div className="background-picker-body">
-            {activeBackgroundTab === "color" && <BackgroundColorPicker
+            {activeBackgroundTab === "color" && <ColorPicker
               busy={busy}
               color={persistedBackgroundColor}
               colorLibrary={project.draftDocument.settings.colorLibrary}
@@ -1259,6 +1324,7 @@ export const StudioApp = () => {
               onChange={(color) => savePageBackground(backgroundWithColor(color))}
               onPreview={(color) => previewPageBackground(backgroundWithColor(color))}
               onSaveColorLibrary={saveProjectColorLibrary}
+              subject="page"
             />}
 
             {activeBackgroundTab === "image" && (page.background.type === "image"
@@ -1392,11 +1458,13 @@ export const StudioApp = () => {
         <TextContextControls
           activeControl={textControl}
           busy={busy}
+          colorLibrary={project.draftDocument.settings.colorLibrary}
           draftVersion={project.draftVersion}
           onControlChange={setTextControl}
           onSaveGeometry={saveTextGeometry}
+          onSaveColorLibrary={saveProjectColorLibrary}
           onSaveStyle={saveTextStyle}
-          onSaveText={(text) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text })}
+          onSaveTextColorRanges={(colorRanges) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text: widget.content.text, colorRanges })}
           selectionCount={selectedTextWidgets.length}
           flipX={resolvedWidget.geometry.flipX ?? false}
           flipY={resolvedWidget.geometry.flipY ?? false}
@@ -1450,22 +1518,22 @@ const PreviewControls = ({
   panel: PreviewPanel;
 }) => <>
   <nav aria-label="Preview controls" className={`preview-controls${options.buttonsOnTop ? " is-on-top" : ""}`}>
-    <button aria-label="Publish preview" className="preview-publish-button" disabled={busy} onClick={onPublish} type="button">Publish</button>
+    <button aria-label="Publish preview" className="preview-publish-button" disabled={busy} onClick={onPublish} type="button">Publish<EditorControlTip label="Publish" /></button>
     <button
       aria-label="Preview settings"
       aria-pressed={panel === "settings"}
       className="preview-round-button"
       onClick={() => onPanelChange(panel === "settings" ? null : "settings")}
       type="button"
-    ><PreviewSettingsIcon /></button>
+    ><PreviewSettingsIcon /><EditorControlTip label="Viewer settings" /></button>
     <button
       aria-label="Share and submit"
       aria-pressed={panel === "share"}
       className="preview-round-button"
       onClick={() => onPanelChange(panel === "share" ? null : "share")}
       type="button"
-    ><PreviewShareIcon /></button>
-    <button aria-label="Edit project" className="preview-round-button" onClick={onEdit} type="button"><PreviewEditIcon /></button>
+    ><PreviewShareIcon /><EditorControlTip label="Share & Submit" /></button>
+    <button aria-label="Edit project" className="preview-round-button" onClick={onEdit} type="button"><PreviewEditIcon /><EditorControlTip label="Edit (P)" /></button>
   </nav>
 
   {panel === "settings" && <aside aria-label="Preview settings" className={`preview-floating-panel preview-settings-panel${options.buttonsOnTop ? " is-controls-on-top" : ""}`}>
@@ -1525,14 +1593,16 @@ const PreviewToggle = ({
   <button aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} role="switch" type="button"><i /></button>
 </div>;
 
-const BackgroundColorPicker = ({
+/** Shared Readymag-style color control for page, text, and future widget colors. */
+const ColorPicker = ({
   busy,
   color,
   colorLibrary: persistedColorLibrary,
   onCancel,
   onChange,
   onPreview,
-  onSaveColorLibrary
+  onSaveColorLibrary,
+  subject
 }: {
   busy: boolean;
   color: string;
@@ -1541,6 +1611,7 @@ const BackgroundColorPicker = ({
   onChange: (color: string) => void;
   onPreview: (color: string) => void;
   onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
+  subject: "page" | "text";
 }) => {
   const dragModeRef = useRef<"surface" | "hue" | null>(null);
   const hexEditingRef = useRef(false);
@@ -1748,7 +1819,7 @@ const BackgroundColorPicker = ({
       <div className="background-color-library-scope"><strong>Project</strong><span>Global</span></div>
     </section>}
     <button
-      aria-label="Choose page color"
+      aria-label={`Choose ${subject} color`}
       className="background-color-surface"
       disabled={busy}
       onPointerCancel={cancelDrag}
@@ -1768,7 +1839,7 @@ const BackgroundColorPicker = ({
       ><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></button>
         : <span aria-hidden="true" className="background-color-swatch" />}
       <input
-        aria-label="Page color value"
+        aria-label={`${subject === "page" ? "Page" : "Text"} color value`}
         autoCapitalize="characters"
         className="background-color-hex"
         disabled={busy}
@@ -1811,7 +1882,7 @@ const BackgroundColorPicker = ({
         : <button aria-label="Save color to project library" className="background-color-add" disabled={busy || colorLibrary.every((candidate) => candidate !== null) && !colorLibrary.includes(pickerColor.toLowerCase())} onClick={savePickerColor} type="button">+</button>}
     </div>
     <button
-      aria-label="Choose page hue"
+      aria-label={`Choose ${subject} hue`}
       className="background-hue-rail"
       disabled={busy}
       onPointerCancel={cancelDrag}
@@ -2074,11 +2145,13 @@ const GuidesPanel = ({
 const TextContextControls = ({
   activeControl,
   busy,
+  colorLibrary,
   draftVersion,
   onControlChange,
   onSaveGeometry,
+  onSaveColorLibrary,
   onSaveStyle,
-  onSaveText,
+  onSaveTextColorRanges,
   selectionCount,
   flipX,
   flipY,
@@ -2087,11 +2160,13 @@ const TextContextControls = ({
 }: {
   activeControl: TextControl;
   busy: boolean;
+  colorLibrary: ProjectColorLibrary;
   draftVersion: number;
   onControlChange: (control: TextControl) => void;
   onSaveGeometry: (patch: GeometryPatch) => void;
+  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
   onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
-  onSaveText: (text: string) => void;
+  onSaveTextColorRanges: (colorRanges: TextColorRange[]) => void;
   selectionCount: number;
   flipX: boolean;
   flipY: boolean;
@@ -2099,47 +2174,80 @@ const TextContextControls = ({
   widget: TextWidget;
 }) => {
   const toggle = (control: Exclude<TextControl, null>): void => onControlChange(activeControl === control ? null : control);
-  const canEditContent = selectionCount === 1;
+  const colorSelectionRef = useRef<TextSelectionRange | null>(null);
+  const isEditingSubmenu = activeControl === "edit-menu" || activeControl === "typography" || activeControl === "edit-align" || activeControl === "text-color";
+
+  useEffect(() => { colorSelectionRef.current = null; }, [widget.id]);
+
+  const captureTextSelection = (): void => {
+    // Always replace the saved range, including with null. A collapsed caret
+    // must not reuse an old word selection after the author has clicked back
+    // into the same Text widget.
+    colorSelectionRef.current = textSelectionRangeFor(widget.id);
+  };
+
+  // The complete rail belongs to the active WYSIWYG session. Preventing its
+  // buttons from taking focus keeps the browser's live selection highlighted;
+  // opening a settings panel is not an outside click or a text-edit commit.
+  const preserveTextSelectionOnPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    captureTextSelection();
+  };
+
+  const openEditControl = (control: "typography" | "edit-align" | "text-color"): void => {
+    onControlChange(activeControl === control ? "edit-menu" : control);
+  };
 
   return <aside aria-label="Text controls" className="text-context-controls">
-    {activeControl === "edit" && <TextEditPopover busy={busy} canEditContent={canEditContent} draftVersion={draftVersion} onSaveStyle={onSaveStyle} onSaveText={onSaveText} widget={widget} />}
-    {activeControl === "align" && <TextAlignPopover busy={busy} onSaveStyle={onSaveStyle} widget={widget} />}
+    {activeControl === "typography" && <TypographyPopover busy={busy} draftVersion={draftVersion} onSaveStyle={onSaveStyle} widget={widget} />}
+    {(activeControl === "align" || activeControl === "edit-align") && <TextAlignPopover busy={busy} onSaveStyle={onSaveStyle} widget={widget} />}
+    {activeControl === "text-color" && <TextColorPopover
+      busy={busy}
+      colorLibrary={colorLibrary}
+      onSaveColorLibrary={onSaveColorLibrary}
+      onSaveStyle={onSaveStyle}
+      onSaveTextColorRanges={onSaveTextColorRanges}
+      selection={colorSelectionRef.current}
+      widget={widget}
+    />}
     {activeControl === "rotate" && <TextRotatePopover busy={busy} flipX={flipX} flipY={flipY} onSaveGeometry={onSaveGeometry} rotation={rotation} />}
     <nav aria-label="Text control actions" className="text-context-rail">
-      <button aria-label="Edit" aria-pressed={activeControl === "edit"} disabled={busy} onClick={() => toggle("edit")} type="button"><TextEditIcon /></button>
-      <button aria-label="Align" aria-pressed={activeControl === "align"} disabled={busy} onClick={() => toggle("align")} type="button"><TextAlignIcon /></button>
-      <button aria-label="Rotate" aria-pressed={activeControl === "rotate"} disabled={busy} onClick={() => toggle("rotate")} type="button"><TextRotateIcon /></button>
+      {isEditingSubmenu ? <>
+        <button aria-label="Typography" aria-pressed={activeControl === "typography"} disabled={busy} onClick={() => openEditControl("typography")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextTypographyIcon /><EditorControlTip label="Typography" position="left" /></button>
+        <button aria-label="Align" aria-pressed={activeControl === "edit-align"} disabled={busy} onClick={() => openEditControl("edit-align")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextAlignIcon /><EditorControlTip label="Align" position="left" /></button>
+        <button aria-label="Color" aria-pressed={activeControl === "text-color"} disabled={busy} onClick={() => openEditControl("text-color")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextColorIcon color={widget.style.color} /><EditorControlTip label="Color" position="left" /></button>
+      </> : <>
+        <button aria-label="Edit" aria-pressed={false} disabled={busy} onClick={() => onControlChange("edit-menu")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextEditIcon /><EditorControlTip label="Edit" position="left" /></button>
+        <button aria-label="Align" aria-pressed={activeControl === "align"} disabled={busy} onClick={() => toggle("align")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextAlignIcon /><EditorControlTip label="Align" position="left" /></button>
+        <button aria-label="Rotate" aria-pressed={activeControl === "rotate"} disabled={busy} onClick={() => toggle("rotate")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextRotateIcon /><EditorControlTip label="Rotate" position="left" /></button>
+      </>}
     </nav>
   </aside>;
 };
 
 const TextEditIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18 10.6 6h2.8L17 18M9 13.3h6" /></svg>;
+const TextTypographyIcon = () => <span aria-hidden="true" className="text-typography-icon">T</span>;
 const TextAlignIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 11h14M5 15h14M5 19h14" /></svg>;
 const TextRotateIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18.4 9A7.2 7.2 0 1 0 19 15" /><path d="m18.4 4.8.1 4.4-4.4.1" /></svg>;
+const TextColorIcon = ({ color }: { color: string }) => <span aria-hidden="true" className="text-color-icon" style={{ "--text-color-icon": color } as CSSProperties} />;
 
-const TextEditPopover = ({
+const TypographyPopover = ({
   busy,
-  canEditContent,
   draftVersion,
-  onSaveText,
   onSaveStyle,
   widget
 }: {
   busy: boolean;
-  canEditContent: boolean;
   draftVersion: number;
-  onSaveText: (text: string) => void;
   onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
   widget: TextWidget;
 }) => {
   const selectedFont = getFont(widget.style.fontId);
   const currentWeight = typeof widget.style.fontWeight === "number" ? widget.style.fontWeight : 400;
   const fontWeights = selectedFont?.weights ?? [currentWeight];
-  const [editingContent, setEditingContent] = useState(false);
 
-  useEffect(() => setEditingContent(false), [canEditContent, widget.id]);
-
-  return <section aria-label="Text edit controls" className="text-control-popover text-edit-popover">
+  return <section aria-label="Text typography controls" className="text-control-popover text-edit-popover">
     <button className="text-control-select" disabled type="button">No style <span>⌄</span></button>
     <label className="text-control-select">
       <span className="editor-visually-hidden">Font family</span>
@@ -2164,33 +2272,7 @@ const TextEditPopover = ({
         {fontWeights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}
       </select>
     </label>
-    <nav aria-label="Text edit modes" className="text-edit-mode-tabs">
-      {canEditContent && <button aria-label="Edit text content" aria-pressed={editingContent} disabled={busy} onClick={() => setEditingContent((current) => !current)} type="button">aA</button>}
-      <button aria-label="Typography" aria-pressed={!editingContent} disabled type="button">∞</button>
-      <button aria-label="Text colour" disabled={busy} onClick={() => document.querySelector<HTMLInputElement>(".text-edit-color")?.click()} type="button">☰</button>
-      <input aria-label="Text color" className="text-edit-color" disabled={busy} onChange={(event) => onSaveStyle({ color: event.target.value })} type="color" value={widget.style.color} />
-    </nav>
-    {editingContent ? <div className="text-content-editor">
-      <label>
-        Text content
-        <textarea
-          defaultValue={widget.content.text}
-          disabled={busy}
-          key={`${widget.id}-${draftVersion}`}
-          onBlur={(event) => {
-            if (event.currentTarget.value !== widget.content.text) onSaveText(event.currentTarget.value);
-          }}
-        />
-      </label>
-      <label>
-        Semantic tag
-        <select disabled={busy} onChange={(event) => onSaveStyle({ tag: event.target.value as TextWidget["content"]["tag"] })} value={widget.content.tag}>
-          <option value="h1">Heading 1</option>
-          <option value="h2">Heading 2</option>
-          <option value="p">Paragraph</option>
-        </select>
-      </label>
-    </div> : <div className="text-edit-metrics">
+    <div className="text-edit-metrics">
       <label>
         <span className="editor-visually-hidden">Font size</span>
         <input defaultValue={widget.style.fontSize} disabled={busy} key={`${widget.id}-font-size-${draftVersion}`} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.fontSize, (value) => onSaveStyle({ fontSize: value }))} type="number" />
@@ -2204,7 +2286,52 @@ const TextEditPopover = ({
         <input aria-label="Letter spacing" defaultValue={widget.style.letterSpacing} disabled={busy} key={`${widget.id}-letter-spacing-${draftVersion}`} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.letterSpacing, (value) => onSaveStyle({ letterSpacing: value }))} step="any" type="number" />
         <span>b</span>
       </label>
-    </div>}
+    </div>
+  </section>;
+};
+
+const TextColorPopover = ({
+  busy,
+  colorLibrary,
+  onSaveColorLibrary,
+  onSaveStyle,
+  onSaveTextColorRanges,
+  selection,
+  widget
+}: {
+  busy: boolean;
+  colorLibrary: ProjectColorLibrary;
+  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
+  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
+  onSaveTextColorRanges: (colorRanges: TextColorRange[]) => void;
+  selection: TextSelectionRange | null;
+  widget: TextWidget;
+}) => {
+  const applyColor = (color: string): void => {
+    if (!selection) {
+      onSaveStyle({ color });
+      return;
+    }
+    try {
+      onSaveTextColorRanges(recolorTextRange(widget.content.colorRanges, selection, color, widget.content.text.length));
+    } catch {
+      // The source text can change as direct editing commits. Falling back to
+      // the element color is deterministic and never leaves an invalid range.
+      onSaveStyle({ color });
+    }
+  };
+
+  return <section aria-label="Text color controls" className="text-control-popover text-color-popover">
+    <ColorPicker
+      busy={busy}
+      color={widget.style.color}
+      colorLibrary={colorLibrary}
+      onCancel={() => undefined}
+      onChange={applyColor}
+      onPreview={() => undefined}
+      onSaveColorLibrary={onSaveColorLibrary}
+      subject="text"
+    />
   </section>;
 };
 
@@ -2466,6 +2593,20 @@ const saveBoundedStyle = (
 
 const pageBackgroundColor = (background: PageBackground, fallback: string): string =>
   background.type === "color" ? background.color : background.type === "image" ? background.color ?? fallback : fallback;
+
+/** Returns a stable character range only when the browser selection belongs to one Text widget. */
+const textSelectionRangeFor = (widgetId: string): TextSelectionRange | null => {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const root = Array.from(document.querySelectorAll<HTMLElement>(".sm-text[data-widget-id]")).find((element) => element.dataset.widgetId === widgetId);
+  if (!root) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+  const start = textEditorOffsetBefore(root, range.startContainer, range.startOffset);
+  const end = textEditorOffsetBefore(root, range.endContainer, range.endOffset);
+  if (start === null || end === null) return null;
+  return start < end ? { start, end } : end < start ? { start: end, end: start } : null;
+};
 
 const nextPageTitle = (titles: readonly string[]): string => {
   const occupied = new Set(titles);

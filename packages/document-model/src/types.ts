@@ -48,12 +48,23 @@ const BaseWidgetSchema = Type.Object({
   layoutOverrides: LayoutOverridesSchema
 });
 
+/** A persisted colour override for one contiguous section of a Text widget. */
+export const TextColorRangeSchema = Type.Object({
+  start: Type.Integer({ minimum: 0 }),
+  end: Type.Integer({ minimum: 1 }),
+  color: Type.String({ pattern: "^#[0-9A-Fa-f]{6}$" })
+});
+export type TextColorRange = Static<typeof TextColorRangeSchema>;
+
 export const TextWidgetSchema = Type.Intersect([
   BaseWidgetSchema,
   Type.Object({
     type: Type.Literal("text"),
     content: Type.Object({
       text: Type.String(),
+      // An omitted value means every character inherits style.color. Keeping
+      // this additive preserves existing schema-v5 documents unchanged.
+      colorRanges: Type.Optional(Type.Array(TextColorRangeSchema)),
       tag: Type.Union([Type.Literal("h1"), Type.Literal("h2"), Type.Literal("p")]),
       language: Type.Optional(Type.String())
     }),

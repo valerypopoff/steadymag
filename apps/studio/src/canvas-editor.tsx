@@ -1,4 +1,5 @@
 import {
+  type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -18,11 +19,13 @@ import {
   layoutScaleFor,
   type LayoutName,
   type ResolvedPage,
-  type ResolvedWidget
+  type ResolvedWidget,
+  type TextColorRange
 } from "@steadymag/document-model";
 import {
   PageBackground,
   type AssetUrlFor,
+  type TextEditorValue,
   type VideoUrlFor,
   ViewerPage,
   viewerPageCss
@@ -59,6 +62,7 @@ export interface CanvasEditorProps {
   onCommit: (input: readonly GeometryCommit[]) => Promise<boolean>;
   onDelete: (input: { pageId: string; widgetIds: readonly string[] }) => Promise<boolean>;
   onDuplicate: (input: DuplicateCommit) => Promise<readonly string[] | null>;
+  onPasteText: (input: { pageId: string; text: string }) => Promise<string | null>;
   onLayoutCommit: (input: LayoutCommit) => Promise<boolean>;
   onTextCommit: (input: TextCommit) => Promise<boolean>;
 }
@@ -86,6 +90,7 @@ interface TextCommit {
   pageId: string;
   widgetId: string;
   text: string;
+  colorRanges: TextColorRange[];
 }
 
 interface TextEditTarget {
@@ -93,12 +98,13 @@ interface TextEditTarget {
   widgetId: string;
   clientX: number;
   clientY: number;
-  originalText: string;
+  originalValue: TextEditorValue;
 }
 
 interface TransientText {
   widgetId: string;
   text: string;
+  colorRanges: TextColorRange[];
 }
 
 interface LayoutGesture {
@@ -144,6 +150,21 @@ interface MarqueeGesture {
   current?: CanvasPoint;
 }
 
+interface WidgetClipboardPayload {
+  version: 1;
+  pageId: string;
+  layout: LayoutName;
+  positions: Record<string, CanvasPoint>;
+}
+
+interface ClipboardPasteSequence {
+  fingerprint: string;
+  count: number;
+}
+
+const widgetClipboardMimeType = "application/x-steadymag-widgets";
+const clipboardPasteOffset = 24;
+
 const resizeHandles: readonly ResizeHandle[] = [
   "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"
 ];
@@ -161,6 +182,7 @@ export const CanvasEditor = ({
   onCommit,
   onDelete,
   onDuplicate,
+  onPasteText,
   onLayoutCommit,
   onTextCommit
 }: CanvasEditorProps): ReactElement => {
@@ -184,13 +206,16 @@ export const CanvasEditor = ({
   const onSelectionChangeRef = useRef(onSelectionChange);
   const onCommitRef = useRef(onCommit);
   const onDuplicateRef = useRef(onDuplicate);
+  const onPasteTextRef = useRef(onPasteText);
   const onLayoutCommitRef = useRef(onLayoutCommit);
   const onTextCommitRef = useRef(onTextCommit);
   const textEditTargetRef = useRef<TextEditTarget | null>(null);
-  const textEditDraftRef = useRef<string | null>(null);
+  const textEditDraftRef = useRef<TextEditorValue | null>(null);
   const textEditCancelledRef = useRef(false);
   const mountedRef = useRef(true);
   const commitInFlightRef = useRef(false);
+  const copiedWidgetPayloadRef = useRef<WidgetClipboardPayload | null>(null);
+  const clipboardPasteSequenceRef = useRef<ClipboardPasteSequence | null>(null);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [transient, setTransient] = useState<TransientGeometry | null>(null);
   const [marquee, setMarquee] = useState<MarqueeGesture | null>(null);
@@ -207,6 +232,7 @@ export const CanvasEditor = ({
 
   onCommitRef.current = onCommit;
   onDuplicateRef.current = onDuplicate;
+  onPasteTextRef.current = onPasteText;
   onLayoutCommitRef.current = onLayoutCommit;
   onTextCommitRef.current = onTextCommit;
   pageRef.current = page;
@@ -218,7 +244,7 @@ export const CanvasEditor = ({
         ? { ...widget, geometry: transient.geometries[widget.id]! }
         : widget;
       return transientText?.widgetId === widget.id && withGeometry.type === "text"
-        ? { ...withGeometry, content: { ...withGeometry.content, text: transientText.text } }
+        ? { ...withGeometry, content: { ...withGeometry.content, text: transientText.text, colorRanges: transientText.colorRanges } }
         : withGeometry;
     });
     const duplicateWidgets = transient?.duplicate
@@ -302,8 +328,8 @@ export const CanvasEditor = ({
       mountedRef.current = false;
       const textTarget = textEditTargetRef.current;
       const textDraft = textEditDraftRef.current;
-      if (textTarget && !textEditCancelledRef.current && textDraft !== null && textDraft !== textTarget.originalText) {
-        void onTextCommitRef.current({ pageId: textTarget.pageId, widgetId: textTarget.widgetId, text: textDraft });
+      if (textTarget && !textEditCancelledRef.current && textDraft !== null && !sameTextEditorValue(textDraft, textTarget.originalValue)) {
+        void onTextCommitRef.current({ pageId: textTarget.pageId, widgetId: textTarget.widgetId, ...textDraft });
       }
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       if (layoutAutoScrollFrameRef.current !== null) cancelAnimationFrame(layoutAutoScrollFrameRef.current);
@@ -508,11 +534,11 @@ export const CanvasEditor = ({
     event.stopPropagation();
     clearGesture();
     textEditCancelledRef.current = false;
-    textEditDraftRef.current = widget.content.text;
+    textEditDraftRef.current = { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])] };
     textEditTargetRef.current = {
       pageId: page.id,
       widgetId: widget.id,
-      originalText: widget.content.text,
+      originalValue: { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])] },
       clientX: event.clientX,
       clientY: event.clientY
     };
@@ -527,7 +553,7 @@ export const CanvasEditor = ({
     setTransientText(null);
   };
 
-  const finishTextEditing = (text: string): void => {
+  const finishTextEditing = (value: TextEditorValue): void => {
     const target = textEditTargetRef.current;
     if (!target) return;
     if (textEditCancelledRef.current) {
@@ -542,16 +568,16 @@ export const CanvasEditor = ({
     textEditTargetRef.current = null;
     textEditDraftRef.current = null;
     setEditingTextWidgetId(null);
-    if (text === target.originalText) return;
+    if (sameTextEditorValue(value, target.originalValue)) return;
 
-    setTransientText({ widgetId: target.widgetId, text });
+    setTransientText({ widgetId: target.widgetId, ...value });
     // Let the pointer/click that caused blur complete before the global busy
     // state disables its destination control. The command still retains the
     // page/widget ownership captured at the start of this edit.
     window.setTimeout(() => {
-      void onTextCommitRef.current({ pageId: target.pageId, widgetId: target.widgetId, text }).finally(() => {
+      void onTextCommitRef.current({ pageId: target.pageId, widgetId: target.widgetId, ...value }).finally(() => {
         if (!mountedRef.current) return;
-        setTransientText((current) => current?.widgetId === target.widgetId && current.text === text ? null : current);
+        setTransientText((current) => current?.widgetId === target.widgetId && sameTextEditorValue(current, value) ? null : current);
       });
     }, 0);
   };
@@ -560,7 +586,7 @@ export const CanvasEditor = ({
     if (!editingTextWidgetId) return;
     const stillOwnsEditingTarget = selectedWidgetId === editingTextWidgetId && textEditTargetRef.current?.pageId === page.id;
     if (stillOwnsEditingTarget) return;
-    finishTextEditing(textEditDraftRef.current ?? textEditTargetRef.current?.originalText ?? "");
+    finishTextEditing(textEditDraftRef.current ?? textEditTargetRef.current?.originalValue ?? { text: "", colorRanges: [] });
   }, [editingTextWidgetId, page.id, selectedWidgetId]);
 
   const handlePointerMove = (event: globalThis.PointerEvent): void => {
@@ -718,6 +744,101 @@ export const CanvasEditor = ({
     if (event.target === event.currentTarget) beginMarquee(event);
   };
 
+  const copySelectedWidgets = (): WidgetClipboardPayload | null => {
+    const positions = Object.fromEntries(selectedWidgets.map((widget) => {
+      const geometry = displayedGeometry(widget);
+      return [widget.id, { x: geometry.x, y: geometry.y }];
+    }));
+    return Object.keys(positions).length === 0
+      ? null
+      : { version: 1, pageId: page.id, layout: page.layout, positions };
+  };
+
+  const pasteCopiedWidgets = (payload: WidgetClipboardPayload): boolean => {
+    if (
+      disabled ||
+      commitInFlightRef.current ||
+      gestureRef.current ||
+      payload.pageId !== page.id ||
+      payload.layout !== page.layout
+    ) return false;
+
+    const fingerprint = widgetClipboardFingerprint(payload);
+    const previousPaste = clipboardPasteSequenceRef.current;
+    const count = previousPaste?.fingerprint === fingerprint ? previousPaste.count + 1 : 1;
+    const offset = clipboardPasteOffset * count;
+    const sourceWidgets = new Map(page.widgets.map((widget) => [widget.id, widget]));
+    const geometries = Object.fromEntries(Object.entries(payload.positions).flatMap(([widgetId, position]) => {
+      const source = sourceWidgets.get(widgetId);
+      return source ? [[widgetId, { ...displayedGeometry(source), x: position.x + offset, y: position.y + offset }]] : [];
+    }));
+    if (Object.keys(geometries).length === 0) return false;
+
+    clipboardPasteSequenceRef.current = { fingerprint, count };
+    commitInFlightRef.current = true;
+    setIsCommitting(true);
+    void onDuplicateRef.current({ pageId: page.id, layout: page.layout, geometries }).then((widgetIds) => {
+      if (widgetIds) onSelectionChangeRef.current(widgetIds);
+    }).finally(() => {
+      commitInFlightRef.current = false;
+      setIsCommitting(false);
+    });
+    return true;
+  };
+
+  const pastePlainText = (text: string): boolean => {
+    const normalizedText = text.replace(/\r\n?/g, "\n");
+    if (disabled || commitInFlightRef.current || gestureRef.current || normalizedText.trim().length === 0) return false;
+
+    commitInFlightRef.current = true;
+    setIsCommitting(true);
+    void onPasteTextRef.current({ pageId: page.id, text: normalizedText }).then((widgetId) => {
+      if (widgetId) onSelectionChangeRef.current([widgetId]);
+    }).finally(() => {
+      commitInFlightRef.current = false;
+      setIsCommitting(false);
+    });
+    return true;
+  };
+
+  const handleCanvasCopy = (event: ReactClipboardEvent<HTMLDivElement>): void => {
+    if (disabled || isEditableTarget(event.target)) return;
+    const payload = copySelectedWidgets();
+    if (!payload) return;
+
+    // Custom MIME keeps the object clipboard distinct from ordinary text. The
+    // empty plain-text fallback makes an external text copy win over an older
+    // object clipboard if the browser strips custom clipboard formats.
+    copiedWidgetPayloadRef.current = payload;
+    clipboardPasteSequenceRef.current = null;
+    event.preventDefault();
+    try {
+      event.clipboardData.setData(widgetClipboardMimeType, JSON.stringify(payload));
+      event.clipboardData.setData("text/plain", "");
+    } catch {
+      // Some hardened browsers refuse custom MIME data. The in-memory payload
+      // still allows a same-session object paste, while normal text paste is
+      // handled independently below.
+    }
+  };
+
+  const handleCanvasPaste = (event: ReactClipboardEvent<HTMLDivElement>): void => {
+    if (disabled || isEditableTarget(event.target)) return;
+    const customPayload = parseWidgetClipboardPayload(event.clipboardData.getData(widgetClipboardMimeType));
+    const plainText = event.clipboardData.getData("text/plain");
+    const payload = customPayload ?? (plainText.trim().length === 0 ? copiedWidgetPayloadRef.current : null);
+
+    if (payload) {
+      event.preventDefault();
+      pasteCopiedWidgets(payload);
+      return;
+    }
+    if (plainText.trim().length > 0) {
+      event.preventDefault();
+      pastePlainText(plainText);
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (disabled || commitInFlightRef.current || isEditableTarget(event.target)) return;
     if (event.key === "Escape") {
@@ -850,8 +971,8 @@ export const CanvasEditor = ({
     widgetId: editingTextWidgetId,
     onCancel: cancelTextEditing,
     onCommit: finishTextEditing,
-    onInput: (text: string): void => {
-      textEditDraftRef.current = text;
+    onInput: (value: TextEditorValue): void => {
+      textEditDraftRef.current = value;
     }
   };
   const textEditorProps = textEditor ? { textEditor } : {};
@@ -910,7 +1031,9 @@ export const CanvasEditor = ({
                 aria-busy={disabled || isCommitting || gesture !== null}
                 aria-label="Freeform canvas"
                 className={`canvas-editor-overlay${editingTextWidgetId ? " is-text-editing" : ""}`}
+                onCopy={handleCanvasCopy}
                 onKeyDown={handleKeyDown}
+                onPaste={handleCanvasPaste}
                 onPointerDown={handleOverlayPointerDown}
                 ref={overlayRef}
                 tabIndex={0}
@@ -1113,6 +1236,29 @@ const transientCopyId = (widgetId: string): string => `canvas-transient-copy-${w
 
 const uniqueWidgetIds = (widgetIds: readonly string[]): string[] => [...new Set(widgetIds)];
 
+const parseWidgetClipboardPayload = (value: string): WidgetClipboardPayload | null => {
+  if (!value) return null;
+  try {
+    const candidate: unknown = JSON.parse(value);
+    if (!isRecord(candidate) || candidate.version !== 1 || typeof candidate.pageId !== "string" || (candidate.layout !== "desktop" && candidate.layout !== "mobile") || !isRecord(candidate.positions)) return null;
+    const positions = Object.fromEntries(Object.entries(candidate.positions).flatMap(([widgetId, position]) =>
+      isCanvasPoint(position)
+        ? [[widgetId, { x: position.x, y: position.y }]]
+        : []
+    ));
+    return Object.keys(positions).length === 0 ? null : { version: 1, pageId: candidate.pageId, layout: candidate.layout, positions };
+  } catch {
+    return null;
+  }
+};
+
+const widgetClipboardFingerprint = (payload: WidgetClipboardPayload): string => JSON.stringify(payload);
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+const isCanvasPoint = (value: unknown): value is CanvasPoint =>
+  isRecord(value) && typeof value.x === "number" && Number.isFinite(value.x) && typeof value.y === "number" && Number.isFinite(value.y);
+
 const selectionForPointer = (
   selectedWidgetIds: readonly string[],
   widgetId: string,
@@ -1132,8 +1278,16 @@ const keyDelta = (key: string, increment: number): CanvasPoint | null => {
 };
 
 const isEditableTarget = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
-  target instanceof HTMLElement && target.isContentEditable;
+  target instanceof HTMLElement &&
+  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+const sameTextEditorValue = (left: TextEditorValue, right: TextEditorValue): boolean =>
+  left.text === right.text &&
+  left.colorRanges.length === right.colorRanges.length &&
+  left.colorRanges.every((range, index) => {
+    const other = right.colorRanges[index];
+    return other !== undefined && range.start === other.start && range.end === other.end && range.color === other.color;
+  });
 
 const placeCaretFromPoint = (element: HTMLElement, clientX: number, clientY: number): void => {
   const ownerDocument = element.ownerDocument as Document & {

@@ -61,7 +61,16 @@ It opens a project with no floating panel, so a reload returns directly to the
 Canvas; each panel opens only through its dock control.
 The left dock deliberately uses drawn page, desktop-device, stacked-layer, and
 add-widget marks rather than text glyphs, with the compact rounded gray strip
-and circular home control proportioned to the Readymag reference controls.
+and circular home control proportioned to the Readymag reference controls. Its
+page mark always displays the current document page count, including after page
+creation, duplication, deletion, or reordering.
+Every dock, utility, Preview, and contextual selection button has a
+Readymag-style hover/focus label with a small source-pointing notch. The Canvas
+dock labels make the active shortcuts explicit: **Pages (M)**, **Devices (D)**,
+**Layers (Q)**, **Add widget (W)**, and **Preview (P)**. Those shortcuts toggle
+their respective Canvas panels; within Canvas or Preview, `P` enters the
+published-style Preview and returns to Canvas as **Edit (P)**. They are deliberately ignored while an
+input, select, textarea, or direct WYSIWYG text surface owns the keyboard.
 Every floating panel shares the exact width and horizontal edge of the dock that
 opened it. Its small lower pointer is derived from the source tab rather than
 being decorative, and a pointer-down anywhere outside a dock, panel, project
@@ -75,7 +84,7 @@ intentionally fixed at an actual **100%** scale with no zoom controller or
 visible project/draft-status chrome; draft notices remain available to assistive
 technology and automated checks. The working controls are backed by the
 existing document/API contract: select one or many widgets, marquee-select,
-drag, Shift-constrained drag, Alt-drag copy, eight-handle resize, rotate,
+drag, Shift-constrained drag, Alt-drag copy, platform Copy/Paste, eight-handle resize, rotate,
 Arrow/Shift+Arrow nudge, Backspace/Delete, Desktop/Mobile
 geometry, Text/Rectangle/Ellipse/Picture creation and inspection, local image
 upload, Preview, and immutable Publish. The Pages and Layers panels currently
@@ -88,6 +97,23 @@ states, inbound-link repair, and layer reordering/group operations remain
 explicit planned work. Pictures support
 local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
 `cover`/`contain`, and numeric focal point.
+Text controls retain a compact root rail (**Edit**, **Align**, **Rotate**).
+**Edit** replaces that rail with its Typography, Align, and Color submenu;
+Typography reuses the existing type metrics, Align reuses the same resizing and
+alignment panel available from the root rail, and Color reuses the shared
+project-palette picker used by page backgrounds. Applying a text color changes
+every selected Text widget when no character range is selected. When a direct
+WYSIWYG selection exists inside the active Text widget, its durable,
+non-overlapping inline color ranges are updated instead; Canvas, Preview, and
+published Viewer render those ranges consistently. Every root and submenu
+Text settings action preserves that native WYSIWYG range while its panel opens,
+so selecting a word stays selected until the author actually clicks elsewhere,
+and opening the picker never falls back to a whole-element color change.
+Whole-text edits without a range intentionally clear prior inline ranges because there is no safe offset
+mapping for an external text replacement.
+Direct WYSIWYG persistence also preserves browser-created line breaks (`Enter`,
+`<br>`, and block-line markup) in the same character space used for those
+inline color ranges, so a multi-line edit cannot shift a later selected range.
 The Background layer opens the page background controls, while the Guides tool
 uses Readymag-style **Guides** and **Grid** tabs. **Width centered** is the
 actual page-box width for the active layout; columns/gutter/margin/row step and
@@ -118,7 +144,9 @@ Preview, and Viewer.
 Preview is a distinct, non-editable surface rather than an inset editor frame:
 the eye mounts the authenticated shared Viewer edge-to-edge, removes Canvas
 selection and authoring chrome, and leaves only a compact bottom action strip
-for Publish, preview settings, Share & Submit, and returning to edit. Its
+for Publish, preview settings, Share & Submit, and returning to edit. Those
+action controls share the editor dock's 56px height; the Preview settings,
+Share & Submit, and Edit circles match the eye control's 56px circular form.
 Desktop, Tablet, and Mobile controls change the local preview frame; stacking
 all pages vertically is also functional there. These preview controls do not
 yet define published viewer configuration, so the public Viewer remains
@@ -287,6 +315,13 @@ drag on blank Canvas workspace—even outside the page box—creates a marquee a
 selects every widget whose rotated visual bounds overlap it, including edge
 contact; Shift adds marquee results to the current selection. The page box is
 only a layout guide and Canvas focus never adds a selection border to it.
+Platform **Ctrl/Cmd+C** copies the selected Canvas widgets into a same-page,
+same-layout object clipboard; **Ctrl/Cmd+V** duplicates them with a 24px
+cascading offset and selects the new copies. A normal `text/plain` clipboard
+paste instead creates and selects a new Text widget containing that text. The
+Canvas leaves browser copy/paste untouched while an input or direct WYSIWYG
+text surface owns focus, so ordinary text editing keeps native clipboard
+behavior.
 Shift-dragging one or many selected widgets locks their first
 dominant axis for the entire gesture. Alt-drag duplicates the selected widgets;
 Alt+Shift-drag performs the same duplicate along that locked axis. The duplicate

@@ -38,6 +38,7 @@ test("the workspace screen creates collections and opens new projects in the edi
   await expect(page.locator(".editor-home-button")).toHaveCSS("width", "50px");
   await expect(page.locator(".editor-home-button")).toHaveCSS("height", "50px");
   await expect(leftDock.locator(".editor-dock-icon-pages")).toHaveCount(1);
+  await expect(leftDock.locator(".editor-dock-icon-pages")).toHaveText("1");
   await expect(leftDock.locator("svg.editor-dock-icon")).toHaveCount(3);
   await expect(leftDock.locator("svg.editor-dock-icon").first()).toHaveCSS("stroke-width", "1.8px");
   const rightDock = page.locator(".editor-dock-right");
@@ -50,6 +51,32 @@ test("the workspace screen creates collections and opens new projects in the edi
   await expect(page.getByRole("button", { name: "Preview" }).locator(".editor-preview-icon circle")).toHaveCount(1);
   await expect(page.locator('[aria-label="Canvas zoom"]')).toHaveCount(0);
   await expect(page.locator(".editor-statusbar")).toHaveCount(0);
+
+  for (const [control, shortcut, label, panel] of [
+    ["Pages", "m", "Pages (M)", "Pages"],
+    ["Devices", "d", "Devices (D)", "Devices"],
+    ["Layers", "q", "Layers (Q)", "Layers"],
+    ["Widgets", "w", "Add widget (W)", "Widgets"]
+  ] as const) {
+    const controlButton = page.getByRole("button", { name: control, exact: true });
+    await controlButton.hover();
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    await page.keyboard.press(shortcut);
+    await expectPanelToMatchDock(page, ".editor-dock-left", control, panel);
+    await page.keyboard.press(shortcut);
+    await expect(controlButton).toHaveAttribute("aria-pressed", "false");
+  }
+
+  await page.getByRole("button", { name: "Guides" }).hover();
+  await expect(page.getByText("Grid and Layout", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Project settings" }).hover();
+  await expect(page.getByText("Project settings", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Preview" }).hover();
+  await expect(page.getByText("Preview (P)", { exact: true })).toBeVisible();
+  await page.keyboard.press("p");
+  await expect(page.getByLabel("Published-page preview")).toBeVisible();
+  await page.keyboard.press("p");
+  await expect(page.locator(".canvas-editor-shell")).toBeVisible();
   await pagesButton.click();
   await expectPanelToMatchDock(page, ".editor-dock-left", "Pages", "Pages");
   const pagesPanel = page.locator('aside[aria-label="Pages"]');
@@ -67,6 +94,7 @@ test("the workspace screen creates collections and opens new projects in the edi
   await expect(pagesPanel.getByLabel("Page title for page 3")).toHaveValue("Case study copy");
   await pagesPanel.getByRole("button", { name: "Delete page" }).click();
   await expect(pagesPanel.getByLabel("Page title for page 3")).toHaveCount(0);
+  await expect(leftDock.locator(".editor-dock-icon-pages")).toHaveText("2");
   const pageCards = pagesPanel.locator(".page-panel-card");
   await pageCards.nth(1).dragTo(pageCards.nth(0));
   await expect(pagesPanel.getByLabel("Page title for page 1")).toHaveValue("Case study");
@@ -100,8 +128,7 @@ test("a publish is immutable after a later draft edit", async ({ page, request }
   await signIn(page);
 
   await page.getByRole("button", { name: "Select Editorial title" }).click();
-  await openTextContentEditor(page);
-  const editor = page.getByRole("textbox", { name: "Text content" });
+  const editor = await openTextContentEditor(page);
   await editor.fill(marker);
   await editor.blur();
   await expect(page.getByRole("status")).toContainText("Draft saved");
@@ -134,6 +161,16 @@ test("Preview presents the published renderer without editor chrome and exposes 
   await expect(page.locator(".editor-dock").first()).toBeHidden();
   await expect(page.getByRole("navigation", { name: "Preview controls" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Publish preview" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish preview" })).toHaveCSS("height", "56px");
+  await expect(page.getByRole("button", { name: "Preview settings" })).toHaveCSS("width", "56px");
+  await expect(page.getByRole("button", { name: "Preview settings" })).toHaveCSS("height", "56px");
+  await expect(page.getByRole("button", { name: "Preview settings" })).toHaveCSS("border-radius", "50%");
+  await page.getByRole("button", { name: "Preview settings" }).hover();
+  await expect(page.getByText("Viewer settings", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Share and submit" }).hover();
+  await expect(page.getByText("Share & Submit", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit project" }).hover();
+  await expect(page.getByText("Edit (P)", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Preview settings" }).click();
   const settings = page.locator('aside[aria-label="Preview settings"]');
@@ -422,46 +459,157 @@ test("the canvas reloads the authoritative draft after a stale geometry command"
   await secondPage.close();
 });
 
+test("the canvas copies widgets and creates Text from the system clipboard", async ({ page }) => {
+  const pastedText = `Plain clipboard text ${Date.now()}`;
+  await signIn(page);
+
+  const source = page.locator('[data-canvas-widget-id="home-title"]');
+  await source.click();
+  const sourceGeometry = await canvasWidgetGeometry(source);
+
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(page.getByRole("status")).toContainText("Widget duplicated.");
+  await expect(page.getByLabel("Freeform canvas")).toHaveAttribute("aria-busy", "false");
+  const firstCopy = page.locator('[data-canvas-widget-id^="text-copy-"]').last();
+  await expect(firstCopy).toBeVisible();
+  expect((await canvasWidgetGeometry(firstCopy)).x).toBeCloseTo(sourceGeometry.x + 24, 1);
+  expect((await canvasWidgetGeometry(firstCopy)).y).toBeCloseTo(sourceGeometry.y + 24, 1);
+  const firstCopyId = await firstCopy.getAttribute("data-canvas-widget-id");
+  expect(firstCopyId).toBeTruthy();
+  await expect(page.locator(`[data-selected-widget-id="${firstCopyId}"]`)).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(page.getByRole("status")).toContainText("Widget duplicated.");
+  await expect(page.getByLabel("Freeform canvas")).toHaveAttribute("aria-busy", "false");
+  const secondCopy = page.locator('[data-canvas-widget-id^="text-copy-"]').last();
+  await expect(secondCopy).toBeVisible();
+  expect((await canvasWidgetGeometry(secondCopy)).x).toBeCloseTo(sourceGeometry.x + 48, 1);
+  expect((await canvasWidgetGeometry(secondCopy)).y).toBeCloseTo(sourceGeometry.y + 48, 1);
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+  await page.evaluate(async (text) => navigator.clipboard.writeText(text), pastedText);
+  await page.getByLabel("Freeform canvas").click({ position: { x: 4, y: 4 } });
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(page.getByRole("status")).toContainText("Text pasted.");
+  const pastedWidget = page.locator(".canvas-editor-stage .sm-text").filter({ hasText: pastedText });
+  await expect(pastedWidget).toHaveText(pastedText);
+  const pastedWidgetId = await pastedWidget.getAttribute("data-widget-id");
+  expect(pastedWidgetId).toBeTruthy();
+  await expect(page.locator(`[data-selected-widget-id="${pastedWidgetId}"]`)).toBeVisible();
+});
+
 test("the canvas authors text, shapes, and self-hosted typography", async ({ page, request }) => {
   const marker = `Local type proof ${Date.now()}`;
   await signIn(page);
 
   await addWidget(page, "Text");
   await expect(page.getByRole("status")).toContainText("added to the desktop layout");
-  await expect(page.locator('[data-selected-widget-id^="text-"]')).toBeVisible();
-  await expect(page.locator(".canvas-editor-stage .sm-text").filter({ hasText: "New headline" })).toBeVisible();
+  const selectedTextFrame = page.locator('[data-selected-widget-id^="text-"]');
+  await expect(selectedTextFrame).toBeVisible();
+  const textId = await selectedTextFrame.getAttribute("data-selected-widget-id");
+  expect(textId).toBeTruthy();
+  const textCanvas = page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${textId}"]`);
+  await expect(textCanvas).toHaveText("New headline");
   const textControls = page.getByLabel("Text controls");
   await expect(textControls.getByRole("button", { name: "Edit" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Align" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Rotate" })).toBeVisible();
+  await textControls.getByRole("button", { name: "Edit" }).hover();
+  await expect(page.getByText("Edit", { exact: true })).toBeVisible();
+  await textControls.getByRole("button", { name: "Align" }).hover();
+  await expect(page.getByText("Align", { exact: true })).toBeVisible();
+  await textControls.getByRole("button", { name: "Rotate" }).hover();
+  await expect(page.getByText("Rotate", { exact: true })).toBeVisible();
   await textControls.getByRole("button", { name: "Edit" }).click();
+  await expect(textControls.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await expect(textControls.getByRole("button", { name: "Typography" })).toBeVisible();
+  await expect(textControls.getByRole("button", { name: "Color" })).toBeVisible();
+  await textControls.getByRole("button", { name: "Typography" }).click();
+  await expect(page.getByLabel("Text typography controls")).toBeVisible();
   await page.getByLabel("Font family").selectOption("space-grotesk");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
-  await page.getByRole("button", { name: "Align" }).click();
+  await textControls.getByRole("button", { name: "Align" }).click();
   await page.getByRole("button", { name: "Align center" }).click();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await textControls.getByRole("button", { name: "Color" }).click();
+  const textColorControls = page.getByLabel("Text color controls");
+  await expect(textColorControls).toBeVisible();
+  await textColorControls.getByLabel("Text color value").fill("2677D4");
+  await textColorControls.getByLabel("Text color value").blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
 
-  const textHitTarget = page.locator('.canvas-widget-hit-target[data-canvas-widget-id^="text-"]');
+  const textHitTarget = page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${textId}"]`);
   await textHitTarget.dblclick();
   const wysiwygEditor = page.locator('.sm-text[data-text-editing="true"]');
   await expect(wysiwygEditor).toBeFocused();
-  await expect(wysiwygEditor).toHaveAttribute("contenteditable", "plaintext-only");
+  await expect(wysiwygEditor).toHaveAttribute("contenteditable", "true");
   await expect(wysiwygEditor).toHaveCSS("cursor", "text");
   await expect(wysiwygEditor).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
   await expect(wysiwygEditor).toHaveCSS("text-align", "center");
+  await wysiwygEditor.press("m");
+  await expect(page.getByRole("button", { name: "Pages", exact: true })).toHaveAttribute("aria-pressed", "false");
   await wysiwygEditor.click({ position: { x: 8, y: 8 } });
   await expect(wysiwygEditor).toBeFocused();
   await wysiwygEditor.fill(marker);
+  await wysiwygEditor.press("End");
+  await wysiwygEditor.press("Enter");
+  await wysiwygEditor.type("Second line");
   await wysiwygEditor.press("Tab");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await expect(page.locator('.sm-text[data-text-editing="true"]')).toHaveCount(0);
-  const savedCanvasText = page.locator(".canvas-editor-stage .sm-text").filter({ hasText: marker });
+  const savedCanvasText = page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${textId}"]`);
+  await expect(savedCanvasText).toHaveText(`${marker}\nSecond line`);
   await expect(savedCanvasText).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
   await expect(savedCanvasText).toHaveCSS("text-align", "center");
+  await expect(savedCanvasText).toHaveCSS("color", "rgb(38, 119, 212)");
+
+  await page.getByLabel("Freeform canvas").click({ position: { x: 4, y: 4 } });
+  await textHitTarget.dblclick();
+  await expect(wysiwygEditor).toBeFocused();
+  await wysiwygEditor.press("Home");
+  await page.keyboard.down("Shift");
+  for (let index = 0; index < 5; index += 1) await page.keyboard.press("ArrowRight");
+  await page.keyboard.up("Shift");
+  const selectedText = await wysiwygEditor.evaluate(() => window.getSelection()?.toString() ?? "");
+  expect(selectedText).toHaveLength(5);
+
+  const expectNativeTextSelection = async (): Promise<void> => {
+    await expect.poll(() => wysiwygEditor.evaluate(() => window.getSelection()?.toString() ?? "")).toBe(selectedText);
+  };
+
+  await textControls.getByRole("button", { name: "Align", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Align", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Rotate", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Rotate", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Edit" }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Typography" }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Typography" }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Align", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Align", exact: true }).click();
+  await expectNativeTextSelection();
+  await textControls.getByRole("button", { name: "Color" }).click();
+  await expectNativeTextSelection();
+  await textColorControls.getByLabel("Text color value").fill("C44E8B");
+  await textColorControls.getByLabel("Text color value").blur();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(savedCanvasText.locator('span[data-sm-text-color="#c44e8b"]')).toHaveText(selectedText);
 
   await addWidget(page, "Ellipse");
   await expect(page.getByRole("heading", { name: /^Ellipse \d+$/ })).toBeVisible();
-  const ellipse = page.locator('[data-canvas-widget-id^="ellipse-"]');
+  const selectedEllipseFrame = page.locator('[data-selected-widget-id^="ellipse-"]');
+  await expect(selectedEllipseFrame).toBeVisible();
+  const ellipseId = await selectedEllipseFrame.getAttribute("data-selected-widget-id");
+  expect(ellipseId).toBeTruthy();
+  const ellipse = page.locator(`[data-canvas-widget-id="${ellipseId}"]`);
   await ellipse.click();
   await expect(page.getByLabel("Widget properties")).toBeVisible();
   await drag(page, ellipse, 30, 0);
@@ -478,12 +626,14 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   await expect(previewText).toBeVisible();
   await expect(previewText).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
   await expect(previewText).toHaveCSS("text-align", "center");
+  await expect(previewText.locator('span[data-sm-text-color="#c44e8b"]')).toHaveText(selectedText);
 
   await publishFromSettings(page);
   await expect(page.getByRole("status")).toContainText("Published immutable revision");
   const publicResponse = await request.get(`${viewerBaseUrl}/p/field-notes`);
   const publicHtml = await publicResponse.text();
-  expect(publicHtml).toContain(marker);
+  expect(publicHtml.replace(/<[^>]+>/g, "")).toContain(marker);
+  expect(publicHtml).toContain('data-sm-text-color="#c44e8b"');
   expect(publicHtml).toContain('/fonts/space-grotesk.woff2');
   expect(publicHtml).toContain('border-radius:32px');
   expect(publicHtml).not.toContain("fonts.googleapis.com");
@@ -1096,15 +1246,12 @@ test("Text settings apply to every compatible selected widget", async ({ page })
   const textControls = page.getByLabel("Text controls");
   await expect(textControls).toBeVisible();
   await textControls.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByLabel("Text edit controls")).toBeVisible();
+  await expect(textControls.getByRole("button", { name: "Typography", exact: true })).toBeVisible();
+  await expect(textControls.getByRole("button", { name: "Color", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit text content" })).toHaveCount(0);
-  await page.getByLabel("Text color").evaluate((element) => {
-    const input = element as HTMLInputElement;
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setValue?.call(input, "#654321");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await textControls.getByRole("button", { name: "Color", exact: true }).click();
+  await page.getByLabel("Text color controls").getByLabel("Text color value").fill("654321");
+  await page.getByLabel("Text color controls").getByLabel("Text color value").blur();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await expect.poll(async () => Promise.all(textIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
     (element) => getComputedStyle(element).color
@@ -1116,6 +1263,13 @@ test("Text settings apply to every compatible selected widget", async ({ page })
     (element) => getComputedStyle(element).textAlign
   )))).toEqual(["center", "center"]);
 
+  await page.getByLabel("Freeform canvas").click({ position: { x: 4, y: 4 } });
+  await expect(textControls).toHaveCount(0);
+  await page.mouse.move(Math.min(...bounds.map((item) => item.x)) - 8, Math.min(...bounds.map((item) => item.y)) - 8);
+  await page.mouse.down();
+  await page.mouse.move(Math.max(...bounds.map((item) => item.x + item.width)) + 8, Math.max(...bounds.map((item) => item.y + item.height)) + 8, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator("[data-selected-widget-id]")).toHaveCount(2);
   await textControls.getByRole("button", { name: "Rotate", exact: true }).click();
   await page.getByLabel("Rotation degrees").fill("45");
   await expect.poll(async () => Promise.all(textTargets.map(async (target) => (await canvasWidgetGeometry(target)).rotation))).toEqual([45, 45]);
@@ -1192,13 +1346,11 @@ const addWidget = async (page: import("@playwright/test").Page, name: "Text" | "
   await page.locator('aside[aria-label="Widgets"]').getByRole("button", { name, exact: true }).click();
 };
 
-const openTextContentEditor = async (page: import("@playwright/test").Page): Promise<void> => {
-  const controls = page.getByLabel("Text controls");
-  await expect(controls).toBeVisible();
-  await controls.getByRole("button", { name: "Edit" }).click();
-  const edit = page.getByLabel("Text edit controls");
-  await edit.getByRole("button", { name: "Edit text content" }).click();
-  await expect(edit.getByRole("textbox", { name: "Text content" })).toBeVisible();
+const openTextContentEditor = async (page: import("@playwright/test").Page) => {
+  await page.getByRole("button", { name: "Select Editorial title" }).dblclick();
+  const editor = page.locator('.sm-text[data-text-editing="true"]');
+  await expect(editor).toBeFocused();
+  return editor;
 };
 
 interface CanvasWidgetGeometry {

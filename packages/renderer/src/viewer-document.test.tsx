@@ -40,12 +40,23 @@ describe("Viewer document", () => {
       textEditor={{ widgetId: title.id, onCancel: () => undefined, onCommit: () => undefined }}
     />);
 
-    expect(markup).toContain('contentEditable="plaintext-only"');
+    expect(markup).toContain('contentEditable="true"');
     expect(markup).toContain('data-text-editing="true"');
     expect(markup).toContain(`data-canvas-widget-id="${title.id}"`);
     expect(markup).toContain(`font-size:${title.style.fontSize}px`);
     expect(markup).toContain(`text-align:${title.style.textAlign ?? "left"}`);
     expect(markup).toContain(title.content.text);
+  });
+
+  it("renders durable inline Text colors for Canvas, Preview, and published Viewer", () => {
+    const document = createFieldNotesDocument();
+    const title = document.pages[0]!.widgets.find((widget) => widget.type === "text");
+    if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
+    title.content.colorRanges = [{ start: 0, end: 5, color: "#c44e8b" }];
+
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={resolvePage(document, "index", "desktop")} />);
+    expect(markup).toContain('data-sm-text-color="#c44e8b"');
+    expect(markup).toContain('style="color:#c44e8b"');
   });
 
   it("clips fixed-height Text and anchors it within its authored box", () => {

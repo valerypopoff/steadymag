@@ -14,6 +14,7 @@ import {
   PageGuidesSchema,
   PageSchema,
   ProjectColorLibrarySchema,
+  TextColorRangeSchema,
   type LayoutName,
   type ProjectCommand,
   WidgetSchema
@@ -64,7 +65,8 @@ const SetTextCommandBody = Type.Object({
   kind: Type.Literal("set-text"),
   pageId: Type.String({ minLength: 1 }),
   widgetId: Type.String({ minLength: 1 }),
-  text: Type.String()
+  text: Type.String(),
+  colorRanges: Type.Optional(Type.Array(TextColorRangeSchema))
 });
 const CreateWidgetCommandBody = Type.Object({
   kind: Type.Literal("create-widget"),

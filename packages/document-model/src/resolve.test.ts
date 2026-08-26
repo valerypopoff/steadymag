@@ -232,6 +232,41 @@ describe("project document resolution", () => {
     }])).toThrow(new DocumentValidationError("Shape fill must be a hexadecimal colour"));
   });
 
+  it("persists compact inline text colors and clears stale offsets on a whole-text replacement", () => {
+    const document = createDocument();
+    const changed = applyCommands(document, [{
+      kind: "set-text",
+      pageId: "page-index",
+      widgetId: "home-title",
+      text: "Field notes",
+      colorRanges: [
+        { start: 0, end: 5, color: "#C44E8B" },
+        { start: 5, end: 11, color: "#c44e8b" }
+      ]
+    }]);
+    const title = changed.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    expect(title?.type === "text" ? title.content.colorRanges : undefined).toEqual([
+      { start: 0, end: 11, color: "#c44e8b" }
+    ]);
+
+    const replaced = applyCommands(changed, [{
+      kind: "set-text",
+      pageId: "page-index",
+      widgetId: "home-title",
+      text: "Replacement"
+    }]);
+    const replacement = replaced.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    expect(replacement?.type === "text" ? replacement.content.colorRanges : undefined).toBeUndefined();
+
+    expect(() => applyCommands(document, [{
+      kind: "set-text",
+      pageId: "page-index",
+      widgetId: "home-title",
+      text: "Field notes",
+      colorRanges: [{ start: 0, end: 99, color: "#c44e8b" }]
+    }])).toThrow(new DocumentValidationError("Text colour ranges must be non-empty bounds inside the text"));
+  });
+
   it("migrates legacy Picture references and validates typed Picture commands", () => {
     const legacy = structuredClone(createDocument()) as unknown as {
       schemaVersion: number;
