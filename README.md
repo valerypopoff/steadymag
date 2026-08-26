@@ -88,8 +88,11 @@ local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
 The Background layer opens the page background controls, while the Guides tool
 uses Readymag-style **Guides** and **Grid** tabs. **Width centered** is the
 actual page-box width for the active layout; columns/gutter/margin/row step and
-grid columns/row size are persisted page settings. Its lower Guides, Grid,
-Snap, and Sizes controls respectively show the guide overlay, show the grid,
+grid columns/row size are persisted page settings. The page box is a centered
+designer guide, not a crop: widgets may intentionally extend beyond it and the
+shared Canvas, Preview, and public Viewer all render that overflow.
+
+Its lower Guides, Grid, Snap, and Sizes controls respectively show the guide overlay, show the grid,
 snap direct manipulation to that grid, and show selection dimensions. **Scale
 layout** uses the available viewport's first limiting edge—width or height—to
 fit the page box, capped by the saved `Limit scale at` longest rendered edge.
@@ -351,6 +354,18 @@ only west/east width handles. **Fixed size** preserves the authored geometry
 height, clips overflowing text, exposes the normal height resize handles, and
 can anchor the text at the top or bottom of that box. The shared Viewer renders
 both modes, so Canvas, Preview, and a published page use the same layout rule.
+
+Text content is edited directly on the Canvas: double-clicking a Text widget
+temporarily turns that exact shared Viewer element into a plain-text editing
+surface. It keeps the authored font, weight, size, line height, tracking, color,
+alignment, wrapping, sizing mode, opacity, rotation, and reflections while the
+author types. Blur commits one typed `set-text` command; Escape cancels. Rich
+clipboard markup and browser bold/italic shortcuts are flattened or suppressed
+because inline rich-text spans require the planned ProseMirror document model,
+but no existing widget-level style is discarded by direct editing. While active,
+the entire authored text box has a native text cursor and receives direct clicks,
+so the browser places the caret at the clicked position rather than treating it
+as a Canvas-selection action.
 
 ## Self-hosted media assets
 

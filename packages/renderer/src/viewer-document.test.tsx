@@ -30,6 +30,24 @@ describe("Viewer document", () => {
     expect(markup).not.toContain(`height:${title.geometry.height}px`);
   });
 
+  it("turns the styled Viewer Text element into the Studio WYSIWYG surface", () => {
+    const page = resolvePage(createFieldNotesDocument(), "index", "desktop");
+    const title = page.widgets.find((widget) => widget.type === "text");
+    if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
+    const markup = renderToStaticMarkup(<ViewerPage
+      includeBackground={false}
+      page={page}
+      textEditor={{ widgetId: title.id, onCancel: () => undefined, onCommit: () => undefined }}
+    />);
+
+    expect(markup).toContain('contentEditable="plaintext-only"');
+    expect(markup).toContain('data-text-editing="true"');
+    expect(markup).toContain(`data-canvas-widget-id="${title.id}"`);
+    expect(markup).toContain(`font-size:${title.style.fontSize}px`);
+    expect(markup).toContain(`text-align:${title.style.textAlign ?? "left"}`);
+    expect(markup).toContain(title.content.text);
+  });
+
   it("clips fixed-height Text and anchors it within its authored box", () => {
     const document = createFieldNotesDocument();
     const title = document.pages[0]!.widgets.find((widget) => widget.type === "text");
@@ -81,6 +99,14 @@ describe("Viewer document", () => {
     expect(html).toContain("--sm-scaled-canvas-width");
     expect(html).toContain("window.addEventListener('resize', update");
     expect(viewerCss).toContain(".sm-viewer.is-layout-scaled");
+  });
+
+  it("treats the page box as a guide rather than an overflow clip", () => {
+    // ViewerPage is shared by the Canvas, Preview iframe, and published document.
+    // None of those surfaces may crop an intentionally out-of-box widget.
+    expect(viewerCss).toContain(".sm-viewer { min-height: 100vh; position: relative; overflow: visible;");
+    expect(viewerCss).toContain(".sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: visible; }");
+    expect(viewerCss).toContain(".sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: visible; }");
   });
 
   it("keeps Viewer component CSS scoped when embedded in Studio", () => {

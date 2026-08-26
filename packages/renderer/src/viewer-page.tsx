@@ -15,9 +15,21 @@ export interface ViewerPageProps {
   assets?: AssetRenderContext;
   assetUrlFor?: AssetUrlFor;
   videoUrlFor?: VideoUrlFor;
+  textEditor?: ViewerTextEditor;
   includeBackground?: boolean;
   scaleToViewport?: boolean;
   className?: string;
+}
+
+/**
+ * Optional Studio-only binding that turns one rendered Text widget into the
+ * editing surface. Public and preview renderers omit it and remain inert.
+ */
+export interface ViewerTextEditor {
+  widgetId: string;
+  onCancel: () => void;
+  onCommit: (text: string) => void;
+  onInput?: (text: string) => void;
 }
 
 export type AssetUrlFor = (asset: PictureAssetManifestEntry, width: number) => string;
@@ -25,7 +37,7 @@ export type VideoUrlFor = (asset: VideoAssetManifestEntry) => string;
 
 export const viewerCss = `
   .sm-viewer, .sm-viewer *, .sm-viewer *::before, .sm-viewer *::after { box-sizing: border-box; }
-  .sm-viewer { min-height: 100vh; position: relative; overflow-x: auto; color: #20212c; font-family: Arial, sans-serif; }
+  .sm-viewer { min-height: 100vh; position: relative; overflow: visible; color: #20212c; font-family: Arial, sans-serif; }
   .sm-page-background { position: absolute; inset: 0; min-width: 100%; min-height: 100%; overflow: hidden; background: var(--sm-background-color, transparent); pointer-events: none; }
   .sm-page-background img, .sm-page-background video { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: var(--sm-background-fit, cover); object-position: var(--sm-background-position, 50% 50%); }
   .sm-background-image { opacity: var(--sm-background-opacity, 1); }
@@ -33,12 +45,13 @@ export const viewerCss = `
   @keyframes sm-background-slide { 0%, 100% { opacity: 0; } 4%, 28% { opacity: 1; } 32% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .sm-background-slide { animation: none; opacity: 0; } .sm-background-slide:first-child { opacity: 1; } }
   .sm-canvas-frame { position: relative; z-index: 1; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); margin: 0 auto; }
-  .sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: hidden; }
-  .sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+  .sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: visible; }
+  .sm-viewer.is-layout-scaled { width: 100%; height: 100vh; min-height: 0; display: grid; place-items: center; overflow: visible; }
   .sm-viewer.is-layout-scaled .sm-canvas-frame { width: var(--sm-scaled-canvas-width, var(--sm-canvas-width)); min-height: 0; height: var(--sm-scaled-canvas-height, var(--sm-canvas-height)); margin: 0; }
   .sm-viewer.is-layout-scaled .sm-canvas { position: absolute; top: 0; left: 0; transform: scale(var(--sm-layout-scale, 1)); transform-origin: top left; }
   .sm-widget { position: absolute; transform-origin: center; }
   .sm-text { margin: 0; white-space: pre-wrap; }
+  .sm-text.is-editing { outline: 0; caret-color: currentColor; cursor: text; user-select: text; }
   .sm-picture { display: block; width: 100%; height: 100%; margin: 0; }
   .sm-picture img { display: block; width: 100%; height: 100%; object-fit: var(--sm-object-fit); object-position: var(--sm-object-position); }
 `;
@@ -71,6 +84,7 @@ export const ViewerPage = ({
   assets = {},
   assetUrlFor = publicAssetUrl,
   videoUrlFor = publicVideoUrl,
+  textEditor,
   includeBackground = true,
   scaleToViewport = true,
   className
@@ -99,7 +113,13 @@ export const ViewerPage = ({
       />}
       <div className="sm-canvas-frame">
         <section aria-label={page.title} className="sm-canvas" style={style}>
-          {page.widgets.map((widget) => <Widget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} widget={widget} />)}
+          {page.widgets.map((widget) => <Widget
+            assetUrlFor={assetUrlFor}
+            assets={assets}
+            key={`${widget.id}:${textEditor?.widgetId === widget.id ? "editing" : "viewing"}`}
+            {...(textEditor ? { textEditor } : {})}
+            widget={widget}
+          />)}
         </section>
       </div>
     </main>
@@ -166,11 +186,13 @@ export const PageBackground = ({
 const Widget = ({
   widget,
   assets,
-  assetUrlFor
+  assetUrlFor,
+  textEditor
 }: {
   widget: ResolvedWidget;
   assets: AssetRenderContext;
   assetUrlFor: AssetUrlFor;
+  textEditor?: ViewerTextEditor;
 }): ReactElement => {
   const style = {
     left: `${widget.geometry.x}px`,
@@ -186,11 +208,34 @@ const Widget = ({
     const Tag = widget.content.tag;
     const font = getFont(widget.style.fontId);
     const usesFixedHeight = widget.style.sizing === "fixed";
+    const isEditing = textEditor?.widgetId === widget.id;
     return (
       <Tag
-        className="sm-widget sm-text"
+        aria-label={isEditing ? `Edit ${widget.name}` : undefined}
+        className={`sm-widget sm-text${isEditing ? " is-editing" : ""}`}
+        contentEditable={isEditing ? "plaintext-only" : undefined}
+        data-canvas-widget-id={isEditing ? widget.id : undefined}
+        data-text-editing={isEditing ? "true" : undefined}
         data-widget-id={widget.id}
         lang={widget.content.language}
+        onBlur={isEditing ? (event) => textEditor.onCommit(editableTextFrom(event.currentTarget)) : undefined}
+        onInput={isEditing ? (event) => textEditor.onInput?.(editableTextFrom(event.currentTarget)) : undefined}
+        onKeyDown={isEditing ? (event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            textEditor.onCancel();
+            return;
+          }
+          if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) {
+            event.preventDefault();
+          }
+        } : undefined}
+        onPaste={isEditing ? (event) => {
+          event.preventDefault();
+          insertPlainText(event.currentTarget, event.clipboardData.getData("text/plain"));
+          textEditor.onInput?.(editableTextFrom(event.currentTarget));
+        } : undefined}
+        spellCheck={isEditing || undefined}
         style={{
           ...style,
           height: usesFixedHeight ? style.height : "auto",
@@ -208,6 +253,7 @@ const Widget = ({
           letterSpacing: `${widget.style.letterSpacing}px`,
           textAlign: widget.style.textAlign ?? "left"
         }}
+        suppressContentEditableWarning={isEditing}
       >
         {widget.content.text}
       </Tag>
@@ -247,6 +293,29 @@ const Widget = ({
       <PictureImage asset={pictureAsset} assetUrlFor={assetUrlFor} widget={widget} />
     </figure>
   );
+};
+
+const editableTextFrom = (element: HTMLElement): string =>
+  element.innerText.replace(/\r\n?/g, "\n");
+
+const insertPlainText = (element: HTMLElement, text: string): void => {
+  const selection = element.ownerDocument.defaultView?.getSelection();
+  if (!selection || selection.rangeCount === 0) {
+    element.append(element.ownerDocument.createTextNode(text));
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  if (!element.contains(range.commonAncestorContainer)) {
+    element.append(element.ownerDocument.createTextNode(text));
+    return;
+  }
+  range.deleteContents();
+  const node = element.ownerDocument.createTextNode(text);
+  range.insertNode(node);
+  range.setStartAfter(node);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
 };
 
 const widgetTransform = (geometry: ResolvedWidget["geometry"]): string => [

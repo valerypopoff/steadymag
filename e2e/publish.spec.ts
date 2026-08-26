@@ -161,8 +161,8 @@ test("the freeform canvas persists direct desktop and mobile geometry edits", as
   await expect(title).toBeVisible();
   await title.click();
   await expect(page.getByLabel("Text controls")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Resize Editorial title from north" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Resize Editorial title from south" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Resize Editorial title from north", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Resize Editorial title from south", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Align" }).click();
   const alignmentControls = page.getByLabel("Text alignment controls");
   await expect(alignmentControls.getByRole("button", { name: "Automatic text height" })).toHaveAttribute("aria-pressed", "true");
@@ -170,13 +170,13 @@ test("the freeform canvas persists direct desktop and mobile geometry edits", as
   await expect(alignmentControls).toBeVisible();
   await alignmentControls.getByRole("button", { name: "Fixed text height" }).click();
   await expect(alignmentControls.getByRole("button", { name: "Fixed text height" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "Resize Editorial title from north" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Resize Editorial title from south" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resize Editorial title from north", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resize Editorial title from south", exact: true })).toBeVisible();
   await expect(alignmentControls.getByRole("button", { name: "Stick text to top" })).toHaveAttribute("aria-pressed", "true");
   await alignmentControls.getByRole("button", { name: "Stick text to bottom" }).click();
   await expect(alignmentControls.getByRole("button", { name: "Stick text to bottom" })).toHaveAttribute("aria-pressed", "true");
   const desktop = await canvasWidgetGeometry(title);
-  await drag(page, page.getByRole("button", { name: "Resize Editorial title from south" }), 0, 30);
+  await drag(page, page.getByRole("button", { name: "Resize Editorial title from south", exact: true }), 0, 30);
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await expect(alignmentControls).toBeVisible();
   expect((await canvasWidgetGeometry(title)).height).toBeCloseTo(desktop.height + 40, 1);
@@ -196,13 +196,13 @@ test("the freeform canvas persists direct desktop and mobile geometry edits", as
   expect((await canvasWidgetGeometry(title)).x).toBeCloseTo(desktop.x + 90, 1);
 
   const desktopWidth = (await canvasWidgetGeometry(title)).width;
-  await drag(page, page.getByRole("button", { name: "Resize Editorial title from east" }), 30, 0);
+  await drag(page, page.getByRole("button", { name: "Resize Editorial title from east", exact: true }), 30, 0);
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await expect(alignmentControls).toBeVisible();
   expect((await canvasWidgetGeometry(title)).width).toBeCloseTo(desktopWidth + 40, 1);
 
   const desktopRotation = (await canvasWidgetGeometry(title)).rotation;
-  await page.getByRole("button", { name: "Rotate" }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
   const rotationInput = page.getByLabel("Rotation degrees");
   await rotationInput.fill("330");
   await expect.poll(async () => (await canvasWidgetGeometry(title)).rotation).toBe(330);
@@ -266,6 +266,23 @@ test("the freeform canvas persists direct desktop and mobile geometry edits", as
   expect(publishedHtml).toContain("scaleY(-1)");
 });
 
+test("the page box guides rather than crops Canvas, Preview, or published widgets", async ({ page, request }) => {
+  await signIn(page);
+
+  await expect(page.locator(".canvas-editor-stage .sm-canvas")).toHaveCSS("overflow", "visible");
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const preview = page.frameLocator('iframe[title="Shared Viewer preview"]');
+  await expect(preview.locator(".sm-canvas")).toHaveCSS("overflow", "visible");
+  await expect(preview.locator(".sm-viewer")).toHaveCSS("overflow", "visible");
+
+  await publishFromSettings(page);
+  await expect(page.getByRole("status")).toContainText("Published immutable revision");
+  const publishedHtml = await (await request.get(`${viewerBaseUrl}/p/field-notes`)).text();
+  expect(publishedHtml).toContain(".sm-viewer { min-height: 100vh; position: relative; overflow: visible;");
+  expect(publishedHtml).toContain(".sm-canvas { isolation: isolate; position: relative; width: var(--sm-canvas-width); min-height: var(--sm-canvas-height); background: var(--sm-canvas-background); overflow: visible; }");
+});
+
 test("the canvas reloads the authoritative draft after a stale geometry command", async ({ page }) => {
   await signIn(page);
   const title = page.locator('[data-canvas-widget-id="home-title"]');
@@ -301,16 +318,30 @@ test("the canvas authors text, shapes, and self-hosted typography", async ({ pag
   await expect(textControls.getByRole("button", { name: "Edit" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Align" })).toBeVisible();
   await expect(textControls.getByRole("button", { name: "Rotate" })).toBeVisible();
-  await openTextContentEditor(page);
-  const textEditor = page.getByLabel("Text content");
-  await textEditor.fill(marker);
-  await textEditor.blur();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await textControls.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Font family").selectOption("space-grotesk");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await page.getByRole("button", { name: "Align" }).click();
   await page.getByRole("button", { name: "Align center" }).click();
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
+
+  const textHitTarget = page.locator('.canvas-widget-hit-target[data-canvas-widget-id^="text-"]');
+  await textHitTarget.dblclick();
+  const wysiwygEditor = page.locator('.sm-text[data-text-editing="true"]');
+  await expect(wysiwygEditor).toBeFocused();
+  await expect(wysiwygEditor).toHaveAttribute("contenteditable", "plaintext-only");
+  await expect(wysiwygEditor).toHaveCSS("cursor", "text");
+  await expect(wysiwygEditor).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
+  await expect(wysiwygEditor).toHaveCSS("text-align", "center");
+  await wysiwygEditor.click({ position: { x: 8, y: 8 } });
+  await expect(wysiwygEditor).toBeFocused();
+  await wysiwygEditor.fill(marker);
+  await wysiwygEditor.press("Tab");
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(page.locator('.sm-text[data-text-editing="true"]')).toHaveCount(0);
+  const savedCanvasText = page.locator(".canvas-editor-stage .sm-text").filter({ hasText: marker });
+  await expect(savedCanvasText).toHaveCSS("font-family", /SteadyMag Space Grotesk/);
+  await expect(savedCanvasText).toHaveCSS("text-align", "center");
 
   await addWidget(page, "Ellipse");
   await expect(page.getByRole("heading", { name: /^Ellipse \d+$/ })).toBeVisible();

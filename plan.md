@@ -1684,8 +1684,17 @@ than reimplemented by individual Text, Shape, Picture, or future widget panels.
   contract above. Rotate uses a direct degree field and quarter-turn
   actions plus persistent horizontal/vertical reflections. The centered degree
   field accepts three-digit values, previews on each valid input change, and
-  supports a vertical pointer drag. A click outside Canvas text controls clears
-  selection.
+  supports a vertical pointer drag. Double-clicking the Canvas Text itself now
+  turns that exact shared-renderer element into a plain-text WYSIWYG surface,
+  retaining every widget-level typography, box, opacity, rotation, and reflection
+  style while typing. Blur persists one `set-text` command and Escape restores
+  the authoritative content. Paste and formatting shortcuts cannot introduce
+  unmodelled HTML; inline rich spans remain part of the planned ProseMirror
+  schema. Its whole authored box uses the native text cursor and receives direct
+  clicks while editing, so the browser positions the caret at the click; a click
+  outside Canvas text controls clears selection. The centered page box is a
+  designer guide only: no shared-renderer container may clip a widget merely
+  because it extends past that box, including with Scale layout enabled.
   unavailable Video and Button entries are visibly disabled and labelled
   Planned rather than acting as dead controls.
 - **Inspector** opens when a widget is selected and uses the working typed

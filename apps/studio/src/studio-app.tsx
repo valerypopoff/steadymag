@@ -253,7 +253,10 @@ export const StudioApp = () => {
 
     const deselectTextOnOutsidePointerDown = (event: PointerEvent): void => {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest(".canvas-editor-overlay, .text-context-controls")) return;
+      if (
+        event.target.closest(".canvas-editor-overlay, .text-context-controls") ||
+        isSelectedWidgetCanvasInteraction(event.target, widget.id)
+      ) return;
       setWidgetId(null);
       setTextControl(null);
     };
@@ -960,6 +963,9 @@ export const StudioApp = () => {
               }
               onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
                 savePageLayout(targetPageId, targetLayout, { minHeight })
+              }
+              onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text }) =>
+                save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text })
               }
               onSelect={selectWidget}
               page={resolvedPage}
