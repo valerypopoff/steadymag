@@ -10,6 +10,8 @@ export interface CanvasSelection {
   widgetIds: string[];
 }
 
+export type PointerSelectionMode = "replace" | "add" | "toggle";
+
 export const emptyCanvasSelection = (): CanvasSelection => ({
   primaryWidgetId: null,
   widgetIds: []
@@ -33,4 +35,28 @@ export const selectionWithoutWidget = (selection: CanvasSelection, widgetId: str
     primaryWidgetId: widgetIds.at(-1) ?? null,
     widgetIds
   };
+};
+
+/** Resolves a Canvas click before its move/copy gesture begins. */
+export const selectionForPointer = (
+  selectedWidgetIds: readonly string[],
+  widgetId: string,
+  mode: PointerSelectionMode
+): string[] => {
+  if (mode === "replace") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : [widgetId];
+  if (mode === "add") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : [...selectedWidgetIds, widgetId];
+  return selectedWidgetIds.includes(widgetId)
+    ? selectedWidgetIds.filter((id) => id !== widgetId)
+    : [...selectedWidgetIds, widgetId];
+};
+
+/** Symmetric difference is the documented Shift-marquee selection behavior. */
+export const toggleSelectedWidgetIds = (
+  selectedWidgetIds: readonly string[],
+  touchedWidgetIds: readonly string[]
+): string[] => {
+  const touched = new Set(touchedWidgetIds);
+  const retained = selectedWidgetIds.filter((id) => !touched.has(id));
+  const added = touchedWidgetIds.filter((id) => !selectedWidgetIds.includes(id));
+  return [...retained, ...added];
 };

@@ -4,11 +4,6 @@ import type { Geometry } from "@steadymag/document-model";
 import { normalizeRotation } from "@steadymag/document-model/geometry";
 
 import {
-  canvasContentBounds,
-  canvasBoundsFromPoints,
-  canvasPointFromClient,
-  canvasWorkAreaFor,
-  boundsOverlap,
   constrainPointToAxis,
   geometryPatchFrom,
   hasGeometryPatch,
@@ -17,6 +12,8 @@ import {
   rotateGeometry,
   visualBoundsForGeometry
 } from "./canvas-geometry.js";
+import { designPointFromClient } from "./canvas-coordinates.js";
+import { boundsOverlap, canvasBoundsFromPoints, canvasContentBounds, canvasWorkAreaFor } from "./canvas-viewport.js";
 
 const geometry: Geometry = {
   x: 100,
@@ -30,7 +27,7 @@ const geometry: Geometry = {
 
 describe("canvas geometry", () => {
   it("converts pointer positions back into unscaled canvas coordinates", () => {
-    expect(canvasPointFromClient({ x: 150, y: 100 }, { left: 50, top: 20 }, 0.5)).toEqual({ x: 200, y: 160 });
+    expect(designPointFromClient({ x: 150, y: 100 }, { left: 50, top: 20 }, 0.5)).toEqual({ x: 200, y: 160 });
   });
 
   it("moves geometry without constraining freeform coordinates", () => {
@@ -114,8 +111,8 @@ describe("canvas geometry", () => {
     const bounds = canvasContentBounds(
       { width: 1_000, minHeight: 600 },
       [
-        { ...geometry, x: -120, y: 690, width: 80, height: 40, rotation: 0 },
-        { ...geometry, x: 1_050, y: -40, width: 50, height: 50, rotation: 0 }
+        visualBoundsForGeometry({ ...geometry, x: -120, y: 690, width: 80, height: 40, rotation: 0 }),
+        visualBoundsForGeometry({ ...geometry, x: 1_050, y: -40, width: 50, height: 50, rotation: 0 })
       ]
     );
 

@@ -1,9 +1,14 @@
 # SteadyMag Studio refactor plan
 
-**Status:** Phases 0, 1, and 2 are implemented and locally verified on
-`develop` as of 2026-08-27. The Phase 1 legacy `restore-document` decoder is
-intentionally retained for its documented compatibility window; Phases 3–8
-remain planned only.
+**Status:** Phases 0–3 are implemented and locally verified on `develop` as of
+2026-08-27. Phase 4 has delivered its shared primitives and the Pages, Layers,
+Preview, and widget-inspector migrations; the Guides, Background/media, and
+Text control panel migrations remain planned work within Phase 4. The latest
+integrated checkpoint passed `npm run typecheck`, 109 unit tests, and all 17
+Playwright scenarios; it also covers outside-release/cancellation lifecycle
+for the shared colour and image-opacity controls. The Phase 1 legacy
+`restore-document` decoder is intentionally retained for its documented
+compatibility window; Phases 5–8 remain planned.
 
 This is an implementation plan, not a claim that the target architecture
 already exists. `developer-docs/` remains the contract for current behaviour;
@@ -36,7 +41,7 @@ for the same user mutation.
 | Studio is a multi-domain component. | `apps/studio/src/studio-app.tsx` is 3,252 lines and owns bootstrap/routing, session writes/history, dock panels, asset handling, preview, icons, and reusable controls. | Extract session state, chrome state, UI primitives, and feature panels without moving all code at once. |
 | Canvas is a second multi-domain component. | `apps/studio/src/canvas-editor.tsx` is 1,382 lines with pointer transforms, marquee, clipboard, WYSIWYG lifecycle, scrolling, height drag, guides, and transient rendering. | First isolate pure gesture/geometry logic; retain one Canvas composition component. |
 | Browser coverage was concentrated rather than absent. | Initial audit: `e2e/publish.spec.ts` held 16 scenarios. Phase 0 now owns those scenarios across 14 seam specs, shared fixtures/helpers, and a separate visual-regression spec. | Preserve the 16-row manifest whenever a scenario moves; visual tests supplement rather than replace functional proof. |
-| The current automated baseline is green. | `pnpm test:unit`: 72 passing tests. `pnpm typecheck`: passing. | Make these required pre/post checks. They are not proof of all browser or visual behaviour. |
+| The initial automated baseline was green. | Initial audit: `pnpm test:unit`: 72 passing tests; `pnpm typecheck`: passing. | Keep this as historical evidence; every phase outcome records its own current test count and browser proof. |
 | Studio's initial production bundle is large. | Vite emits one 562.77 kB minified Studio JS entry and reports its 500 kB warning. | Measure route and panel loading before splitting; require the warning to be removed only after extraction makes meaningful chunks possible. |
 | Domain command types and HTTP schemas are duplicated. | `packages/document-model/src/commands.ts` defines `ProjectCommand`; `apps/app/src/app.ts` independently defines each TypeBox command body. | Make the document-model package own command schemas and types; keep HTTP envelopes in the App. |
 | Undo/redo uses complete document replacement. | The `restore-document` command is in the model, App schema, and Studio history path. | Replace it only after inverse command batches are fully characterized. This is coupling/payload debt, not an authorization vulnerability: normal workspace and expected-version checks still apply. |
@@ -520,6 +525,26 @@ provided its characterization test remains in place.
 - Page-height edge growth and out-of-box scroll limits have direct regression
   coverage.
 
+**Phase outcome — 2026-08-27 (implementation and verification complete)**
+
+- `canvas-coordinates.ts` owns the sole client-to-design conversion;
+  `canvas-viewport.ts` owns work-area bounds; `canvas-gesture.ts`,
+  `canvas-selection.ts`, `canvas-height-controller.ts`, and
+  `canvas-clipboard.ts` own the corresponding pure transition/value contracts.
+  `CanvasEditor` remains the one DOM composition component.
+- Focused tests characterize axis constraint/patch creation, selection
+  symmetry, clipboard sequencing, height edge behaviour, and geometry/work-area
+  policy. Browser coverage exercises Canvas transforms, text editing, page
+  height, editor/Preview/public scroll ownership, and clipboard behaviour.
+- The remaining risk is intentionally concentrated at the DOM composition
+  boundary: a newly added Canvas gesture must use the named pure transition
+  owner and preserve the one-commit-on-completion rule. If a future pointer
+  change breaks cancellation or scrolling, restore only that DOM adapter while
+  retaining the focused contract test; do not reintroduce duplicate geometry or
+  viewport helpers.
+- Latest checkpoint: `npm run typecheck`, `npm run test:unit` (109 tests),
+  `npx playwright test` (17 scenarios), and `git diff --check` pass.
+
 ### Phase 4 — Studio primitives and feature ownership
 
 **Implementation plan**
@@ -574,6 +599,20 @@ with passing consumers unless the primitive itself violates its contract.
   demonstrate the established Readymag-like dimensions, icons, colours, notches,
   and tooltip behavior.
 - A feature panel can be changed without editing unrelated feature code.
+
+**Partially implemented boundary (2026-08-27).** `studio-types.ts`, `studio-icons.tsx`,
+`studio-primitives.tsx`, `studio-dock.tsx`, `style-number.ts`, and
+`color-control-model.ts` now own shared presentation/value contracts. Pages,
+Layers, Preview, and Shape/Picture inspectors have dedicated feature modules;
+Studio keeps only their state and command callbacks. Guides, Background/media,
+and Text controls have not yet been moved out of `StudioApp`; they are the
+remaining Phase 4 feature migrations and must not be represented as complete.
+The current shared colour/opacity controls capture drag pointers, commit their
+visible value on an outside release, and reset preview state on cancellation.
+Their semantic persistence remains caller-owned. Image-background fit and focal
+point are durable renderer fields but are not currently exposed by the selected
+background-image panel; the eventual Background/media migration must either add
+and test those controls or explicitly leave them outside the supported UI.
 
 ### Phase 5 — Renderer separation and shared viewer runtime
 

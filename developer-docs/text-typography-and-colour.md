@@ -64,7 +64,9 @@ The page-background picker and Text colour picker are one reusable component
 and must retain the same interaction rules:
 
 - HSV saturation/value field, hue rail with a visible current-hue tick, and
-  continuously previewed pointer updates;
+  continuously previewed pointer updates. Its controls capture a drag pointer,
+  so an outside release still commits the shown colour and cancellation restores
+  the saved colour;
 - editable six-digit hex field; a complete valid value previews immediately,
   Enter or blur commits, Escape/invalid values restore;
 - project palette with 22 fixed nullable slots, enabling stable large and small
@@ -89,7 +91,9 @@ at render time.
 ## Source files
 
 - WYSIWYG and text rendering/serialization: `packages/renderer/src/viewer-page.tsx`
-- Text controls, selection bridging, shared picker: `apps/studio/src/studio-app.tsx`
+- Text controls and selection bridging: `apps/studio/src/studio-app.tsx`
+- shared colour parsing/HSV/palette-slot contract:
+  `apps/studio/src/color-control-model.ts` and `color-control-model.test.ts`
 - Canvas handles and Text gesture handling: `apps/studio/src/canvas-editor.tsx`
 - persistent type/colour fields: `packages/document-model/src/types.ts`
 - range logic: `packages/document-model/src/text-colors.ts`

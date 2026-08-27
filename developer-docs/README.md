@@ -29,8 +29,9 @@ same pull request and explain the intentional decision in the commit/PR.
 | [Refactor decisions](decisions/README.md) | approved/deferred decisions that gate refactor phases | `refactor.md` D1–D5 |
 | [Document model and commands](document-model-and-commands.md) | persisted schema, validation, migrations, command semantics | `packages/document-model` |
 | [Workspace, pages, and publishing](workspace-pages-and-publishing.md) | library, collections, drafts, revisions, preview, public routes | `apps/studio/src/system-screen.tsx`, `apps/app/src/services/project-service.ts` |
-| [Canvas and layout](canvas-and-layout.md) | freeform editing, geometry, selection, guides, docks, preview/editor viewport rules | `apps/studio/src/canvas-editor.tsx`, `apps/studio/src/studio-app.tsx` |
-| [Text, typography, and colour](text-typography-and-colour.md) | WYSIWYG text, inline colour, type controls, shared colour picker/palette, local fonts | `packages/renderer/src/viewer-page.tsx`, `apps/studio/src/studio-app.tsx` |
+| [Canvas and layout](canvas-and-layout.md) | freeform editing, geometry, selection, guides, docks, preview/editor viewport rules | `apps/studio/src/canvas-editor.tsx`, `apps/studio/src/canvas-*.ts` |
+| [Studio primitives and panels](studio-primitives-and-panels.md) | exact editor chrome, panel boundary, dock, Pages/Layers/Preview panels, inspectors | `apps/studio/src/studio-*.tsx`, `pages-panel.tsx`, `layers-panel.tsx`, `preview-controls.tsx` |
+| [Text, typography, and colour](text-typography-and-colour.md) | WYSIWYG text, inline colour, type controls, shared colour picker/palette, local fonts | `packages/renderer/src/viewer-page.tsx`, `apps/studio/src/color-control-model.ts` |
 | [Media and backgrounds](media-and-backgrounds.md) | image/video ingestion, asset authorization, background controls, accessibility | `apps/app/src/services/asset-service.ts`, `packages/renderer/src/viewer-page.tsx` |
 | [Testing and operations](testing-and-operations.md) | local workflow, test layers, deployment and recovery constraints | root scripts, Compose files, tests |
 | [Workspace performance baseline](performance-baseline.md) | repeatable 100-project library evidence and safe profiling procedure | `scripts/profile-library.mjs`, `compose.profile.yaml` |

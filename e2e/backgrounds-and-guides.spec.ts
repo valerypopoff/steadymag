@@ -349,6 +349,19 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeTransparency!);
   await expect(opacity).toHaveValue(/6\d/);
 
+  // The range is intentionally narrow. A release outside it still belongs to
+  // the active drag and must commit the previewed value rather than leaving
+  // the control in a stale dragging state.
+  const draftBeforeOutsideRelease = await page.locator(".draft-state").textContent();
+  await page.mouse.move(opacityBounds!.x + 2, opacityBounds!.y + opacityBounds!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(opacityBounds!.x + opacityBounds!.width * 0.35, opacityBounds!.y + opacityBounds!.height / 2, { steps: 4 });
+  await expect(opacity).toHaveValue(/3\d/);
+  await page.mouse.move(opacityBounds!.x + opacityBounds!.width * 0.35, opacityBounds!.y + opacityBounds!.height + 80);
+  await page.mouse.up();
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeOutsideRelease!);
+  await expect(opacity).toHaveValue(/3\d/);
+
   await imageControl.getByRole("button", { name: "Remove background picture" }).click();
   await expect(backgroundImage).toHaveCount(0);
   await expect(backgroundPanel.getByRole("region", { name: "Picture background source" })).toBeVisible();

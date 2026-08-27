@@ -25,8 +25,9 @@ of rotated widgets:
   visible within an existing viewport but must not extend visitor scroll range.
 - Canvas background covers the full editor viewport while the work area scrolls.
 
-Use the pure helpers in `canvas-geometry.ts` and `layout-scale.ts` for these
-rules; avoid fixing viewport bugs with ad-hoc CSS offsets.
+Use the pure helpers in `canvas-coordinates.ts`, `canvas-viewport.ts`, and
+`layout-scale.ts` for these rules; avoid fixing viewport bugs with ad-hoc CSS
+offsets.
 
 ## Selection and transform behaviour
 
@@ -61,15 +62,18 @@ or rotation controls, alter selection, or change the pointer to a drag cursor.
 The existing gesture still starts normally on pointer-down.
 
 Every pointer gesture snapshots authoritative geometry, previews locally, and
-submits a single `set-geometry` command batch only if it changed. Window-level
-Pointer Event listeners finish captured gestures even when React renders during
-the gesture. Escape/pointer cancellation restores the snapshot.
+submits a single `set-geometry` command batch only if it changed. The pure
+`canvas-gesture.ts` transition returns an immutable updated gesture plus
+transient geometry; the DOM composition component only translates pointer
+events. Window-level Pointer Event listeners finish captured gestures even when
+React renders during the gesture. Escape/pointer cancellation restores the
+snapshot.
 
-Studio records up to 100 successful document mutations per loaded project.
-Undo/redo submits the corresponding complete snapshot through the normal
-version-checked `restore-document` command, so Canvas, Preview, and a reload
-all agree. A new successful mutation clears redo; loading another project or
-recovering a stale/conflicted draft clears both histories. Native inputs and
+Studio records up to 100 successful command batches per loaded project.
+Undo/redo submits the corresponding inverse/forward command batch through the
+normal version-checked writer, so Canvas, Preview, and a reload all agree. A
+new successful mutation clears redo; loading another project or recovering a
+stale/conflicted draft clears both histories. Native inputs and
 the active WYSIWYG `contentEditable` surface retain browser undo/redo instead
 of being intercepted by the Canvas shortcut.
 
@@ -151,8 +155,9 @@ are editor chrome and never appear in Preview/public output.
 ## Primary files and tests
 
 - Canvas interactions and overlays: `apps/studio/src/canvas-editor.tsx`
-- canvas geometry contract: `apps/studio/src/canvas-geometry.ts` and
-  `apps/studio/src/canvas-geometry.test.ts`
+- Canvas pure contracts: `apps/studio/src/canvas-coordinates.ts`,
+  `canvas-viewport.ts`, `canvas-gesture.ts`, `canvas-height-controller.ts`,
+  `canvas-clipboard.ts`, and their focused `*.test.ts` files
 - Studio docks/shortcuts/settings: `apps/studio/src/studio-app.tsx`
 - keyboard shortcut matching: `apps/studio/src/editor-shortcuts.ts` and
   `editor-shortcuts.test.ts`

@@ -15,7 +15,6 @@ import {
 import {
   type AssetRenderContext,
   type Geometry,
-  type GeometryPatch,
   layoutScaleFor,
   type LayoutName,
   type ResolvedPage,
@@ -32,22 +31,41 @@ import {
 } from "@steadymag/renderer/viewer-page";
 
 import {
-  canvasContentBounds,
-  canvasBoundsFromPoints,
-  canvasPointFromClient,
-  canvasWorkAreaFor,
-  boundsOverlap,
-  constrainPointToAxis,
-  geometryPatchFrom,
-  hasGeometryPatch,
-  moveGeometry,
-  resizeGeometry,
-  rotateGeometry,
   visualBoundsForGeometry,
-  type DragAxis,
-  type CanvasPoint,
   type ResizeHandle
 } from "./canvas-geometry.js";
+import { designPointFromClient, type CanvasPoint } from "./canvas-coordinates.js";
+import {
+  clipboardOffsetFor,
+  nextClipboardPasteSequence,
+  normalizeClipboardText,
+  parseWidgetClipboardPayload,
+  widgetClipboardMimeType,
+  type ClipboardPasteSequence,
+  type WidgetClipboardPayload
+} from "./canvas-clipboard.js";
+import {
+  geometryCommitsFor,
+  updateCanvasTransform,
+  type CanvasGeometryCommit,
+  type CanvasTransformGesture,
+  type CanvasTransformMode,
+  type CanvasTransientGeometry
+} from "./canvas-gesture.js";
+import {
+  minimumCanvasHeight,
+  layoutEdgeScrollStep,
+  pageHeightAfterAutoScroll,
+  pageHeightForPointer,
+  type PageHeightGestureMetrics
+} from "./canvas-height-controller.js";
+import { selectionForPointer, toggleSelectedWidgetIds, type PointerSelectionMode } from "./canvas-selection.js";
+import {
+  boundsOverlap,
+  canvasBoundsFromPoints,
+  canvasContentBounds,
+  canvasWorkAreaFor
+} from "./canvas-viewport.js";
 
 export interface CanvasEditorProps {
   assets: AssetRenderContext;
@@ -67,12 +85,7 @@ export interface CanvasEditorProps {
   onTextCommit: (input: TextCommit) => Promise<boolean>;
 }
 
-interface GeometryCommit {
-  pageId: string;
-  layout: LayoutName;
-  widgetId: string;
-  patch: GeometryPatch;
-}
+export type GeometryCommit = CanvasGeometryCommit;
 
 interface DuplicateCommit {
   pageId: string;
@@ -107,7 +120,7 @@ interface TransientText {
   colorRanges: TextColorRange[];
 }
 
-interface LayoutGesture {
+interface LayoutGesture extends PageHeightGestureMetrics {
   pointerId: number;
   pageId: string;
   layout: LayoutName;
@@ -128,23 +141,10 @@ interface GeometryTarget {
   layout: LayoutName;
 }
 
-interface Gesture extends GeometryTarget {
-  pointerId: number;
-  widgetIds: readonly string[];
-  initial: Readonly<Record<string, Geometry>>;
-  start: CanvasPoint;
-  mode: { kind: "move" } | { kind: "resize"; handle: ResizeHandle } | { kind: "rotate" };
-  duplicate: boolean;
-  constrainAxis?: DragAxis;
-}
-
-type PointerSelectionMode = "replace" | "add" | "toggle";
 type MarqueeSelectionMode = "replace" | "toggle";
 
-interface TransientGeometry {
-  geometries: Readonly<Record<string, Geometry>>;
-  duplicate: boolean;
-}
+type Gesture = CanvasTransformGesture;
+type TransientGeometry = CanvasTransientGeometry;
 
 interface MarqueeGesture {
   pointerId: number;
@@ -153,21 +153,6 @@ interface MarqueeGesture {
   selectionMode: MarqueeSelectionMode;
   current?: CanvasPoint;
 }
-
-interface WidgetClipboardPayload {
-  version: 1;
-  pageId: string;
-  layout: LayoutName;
-  positions: Record<string, CanvasPoint>;
-}
-
-interface ClipboardPasteSequence {
-  fingerprint: string;
-  count: number;
-}
-
-const widgetClipboardMimeType = "application/x-steadymag-widgets";
-const clipboardPasteOffset = 24;
 
 const resizeHandles: readonly ResizeHandle[] = [
   "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"
@@ -274,7 +259,7 @@ export const CanvasEditor = ({
   displayedGeometryRef.current = displayedGeometry;
   const contentBounds = useMemo(() => canvasContentBounds(
     renderedPage.canvas,
-    renderedPage.widgets.map(displayedGeometry)
+    renderedPage.widgets.map((widget) => visualBoundsForGeometry(displayedGeometry(widget)))
   ), [renderedPage.canvas, renderedPage.widgets, textHeights]);
   const workArea = canvasWorkAreaFor(renderedPage.canvas, contentBounds, effectiveZoom, availableCanvasSize);
   const selectedWidgetId = selectedWidgetIds.at(-1) ?? null;
@@ -406,7 +391,7 @@ export const CanvasEditor = ({
   const getCanvasPoint = (clientX: number, clientY: number): CanvasPoint | null => {
     const bounds = stageRef.current?.getBoundingClientRect();
     if (!bounds) return null;
-    return canvasPointFromClient({ x: clientX, y: clientY }, bounds, zoomRef.current);
+    return designPointFromClient({ x: clientX, y: clientY }, bounds, zoomRef.current);
   };
 
   const setActiveGesture = (next: Gesture | null): void => {
@@ -437,13 +422,7 @@ export const CanvasEditor = ({
 
   const updateLayoutHeightFromPointer = (layoutGesture: LayoutGesture, clientY: number): void => {
     layoutGesture.lastClientY = clientY;
-    const pointerDelta = clientY - layoutGesture.startClientY;
-    const scrollDelta = layoutGesture.shell.scrollTop - layoutGesture.startScrollTop;
-    const effectivePointerDelta = pointerDelta + scrollDelta;
-    const visualHeight = layoutGesture.initiallyCentred
-      ? heightForCentredBottom(layoutGesture, effectivePointerDelta)
-      : layoutGesture.initialHeight * zoomRef.current + effectivePointerDelta;
-    const nextHeight = Math.max(240, Math.round(visualHeight / zoomRef.current));
+    const nextHeight = pageHeightForPointer(layoutGesture, clientY, layoutGesture.shell.scrollTop, zoomRef.current);
     layoutGesture.currentHeight = nextHeight;
     setTransientHeight(nextHeight);
   };
@@ -454,12 +433,12 @@ export const CanvasEditor = ({
       layoutAutoScrollFrameRef.current = null;
       const layoutGesture = layoutGestureRef.current;
       if (!layoutGesture) return;
-      const visualStep = layoutEdgeScrollStep(layoutGesture.shell, layoutGesture.lastClientY);
+      const visualStep = layoutEdgeScrollStep(layoutGesture.shell.getBoundingClientRect().bottom, layoutGesture.lastClientY);
       if (visualStep === 0) return;
 
       // Grow by exactly the distance we scroll. This keeps the bottom handle
       // beneath the pointer while the content continues beyond the viewport.
-      const nextHeight = Math.max(240, Math.round(layoutGesture.currentHeight + visualStep / zoomRef.current));
+      const nextHeight = pageHeightAfterAutoScroll(layoutGesture.currentHeight, visualStep, zoomRef.current);
       layoutGesture.currentHeight = nextHeight;
       setTransientHeight(nextHeight);
       const maximumScrollTop = Math.max(0, layoutGesture.shell.scrollHeight - layoutGesture.shell.clientHeight);
@@ -473,13 +452,7 @@ export const CanvasEditor = ({
     current: Readonly<Record<string, Geometry>>
   ): Promise<void> => {
     if (commitInFlightRef.current) return;
-    const commits = target.widgetIds.flatMap((widgetId) => {
-      const initial = target.initial[widgetId];
-      const geometry = current[widgetId];
-      if (!initial || !geometry) return [];
-      const patch = geometryPatchFrom(initial, geometry);
-      return hasGeometryPatch(patch) ? [{ pageId: target.pageId, layout: target.layout, widgetId, patch }] : [];
-    });
+    const commits = geometryCommitsFor(target, current);
     if (commits.length === 0) {
       setTransientGeometry(null);
       return;
@@ -500,7 +473,7 @@ export const CanvasEditor = ({
   const beginGesture = (
     event: ReactPointerEvent<HTMLButtonElement>,
     widget: ResolvedWidget,
-    mode: Gesture["mode"]
+    mode: CanvasTransformMode
   ): void => {
     if (disabled || commitInFlightRef.current || gestureRef.current) return;
     const point = getCanvasPoint(event.clientX, event.clientY);
@@ -619,7 +592,7 @@ export const CanvasEditor = ({
     if (layoutGesture?.pointerId === event.pointerId) {
       event.preventDefault();
       updateLayoutHeightFromPointer(layoutGesture, event.clientY);
-      if (layoutEdgeScrollStep(layoutGesture.shell, event.clientY) > 0) scheduleLayoutAutoScroll();
+      if (layoutEdgeScrollStep(layoutGesture.shell.getBoundingClientRect().bottom, event.clientY) > 0) scheduleLayoutAutoScroll();
       else stopLayoutAutoScroll();
       return;
     }
@@ -641,23 +614,13 @@ export const CanvasEditor = ({
     if (!point) return;
     event.preventDefault();
 
-    const constrained = active.mode.kind === "move" && event.shiftKey
-      ? constrainPointToAxis(active.start, point, active.constrainAxis)
-      : null;
-    if (constrained) active.constrainAxis = constrained.axis;
-    const current = constrained?.point ?? point;
     const activePage = pageRef.current;
-    const geometries = Object.fromEntries(active.widgetIds.flatMap((widgetId) => {
-      const initial = active.initial[widgetId];
-      if (!initial) return [];
-      const next = active.mode.kind === "move"
-        ? moveGeometry(initial, active.start, current)
-        : active.mode.kind === "resize"
-          ? resizeGeometry(initial, active.mode.handle, active.start, current)
-          : rotateGeometry(initial, active.start, current);
-      return [[widgetId, activePage.guides.snap ? snapGeometryToGrid(next, activePage) : next]];
-    }));
-    transientRef.current = { geometries, duplicate: active.duplicate };
+    const update = updateCanvasTransform(active, point, {
+      constrainToAxis: event.shiftKey,
+      ...(activePage.guides.snap ? { snap: (geometry: Geometry) => snapGeometryToGrid(geometry, activePage) } : {})
+    });
+    gestureRef.current = update.gesture;
+    transientRef.current = update.transient;
 
     if (frameRef.current === null) {
       frameRef.current = requestAnimationFrame(() => {
@@ -796,10 +759,8 @@ export const CanvasEditor = ({
       payload.layout !== page.layout
     ) return false;
 
-    const fingerprint = widgetClipboardFingerprint(payload);
-    const previousPaste = clipboardPasteSequenceRef.current;
-    const count = previousPaste?.fingerprint === fingerprint ? previousPaste.count + 1 : 1;
-    const offset = clipboardPasteOffset * count;
+    const nextPaste = nextClipboardPasteSequence(clipboardPasteSequenceRef.current, payload);
+    const offset = clipboardOffsetFor(nextPaste);
     const sourceWidgets = new Map(page.widgets.map((widget) => [widget.id, widget]));
     const geometries = Object.fromEntries(Object.entries(payload.positions).flatMap(([widgetId, position]) => {
       const source = sourceWidgets.get(widgetId);
@@ -807,7 +768,7 @@ export const CanvasEditor = ({
     }));
     if (Object.keys(geometries).length === 0) return false;
 
-    clipboardPasteSequenceRef.current = { fingerprint, count };
+    clipboardPasteSequenceRef.current = nextPaste;
     commitInFlightRef.current = true;
     setIsCommitting(true);
     void onDuplicateRef.current({ pageId: page.id, layout: page.layout, geometries }).then((widgetIds) => {
@@ -820,7 +781,7 @@ export const CanvasEditor = ({
   };
 
   const pastePlainText = (text: string): boolean => {
-    const normalizedText = text.replace(/\r\n?/g, "\n");
+    const normalizedText = normalizeClipboardText(text);
     if (disabled || commitInFlightRef.current || gestureRef.current || normalizedText.trim().length === 0) return false;
 
     commitInFlightRef.current = true;
@@ -987,7 +948,7 @@ export const CanvasEditor = ({
       return;
     }
 
-    if (!Number.isFinite(requestedHeight) || requestedHeight < 240) {
+    if (!Number.isFinite(requestedHeight) || requestedHeight < minimumCanvasHeight) {
       setHeightInputValue(String(currentHeight));
       scheduleHeightControlHide();
       return;
@@ -1144,7 +1105,7 @@ export const CanvasEditor = ({
                   aria-label="Page layout height in pixels"
                   className="canvas-layout-height-input"
                   disabled={disabled || isCommitting}
-                  min={240}
+                  min={minimumCanvasHeight}
                   onBlur={finishHeightInputEdit}
                   onChange={(event) => setHeightInputValue(event.currentTarget.value)}
                   onKeyDown={(event) => {
@@ -1267,52 +1228,6 @@ const marqueeStyle = (bounds: ReturnType<typeof canvasBoundsFromPoints>): CSSPro
 
 const transientCopyId = (widgetId: string): string => `canvas-transient-copy-${widgetId}`;
 
-const uniqueWidgetIds = (widgetIds: readonly string[]): string[] => [...new Set(widgetIds)];
-
-const parseWidgetClipboardPayload = (value: string): WidgetClipboardPayload | null => {
-  if (!value) return null;
-  try {
-    const candidate: unknown = JSON.parse(value);
-    if (!isRecord(candidate) || candidate.version !== 1 || typeof candidate.pageId !== "string" || (candidate.layout !== "desktop" && candidate.layout !== "mobile") || !isRecord(candidate.positions)) return null;
-    const positions = Object.fromEntries(Object.entries(candidate.positions).flatMap(([widgetId, position]) =>
-      isCanvasPoint(position)
-        ? [[widgetId, { x: position.x, y: position.y }]]
-        : []
-    ));
-    return Object.keys(positions).length === 0 ? null : { version: 1, pageId: candidate.pageId, layout: candidate.layout, positions };
-  } catch {
-    return null;
-  }
-};
-
-const widgetClipboardFingerprint = (payload: WidgetClipboardPayload): string => JSON.stringify(payload);
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
-
-const isCanvasPoint = (value: unknown): value is CanvasPoint =>
-  isRecord(value) && typeof value.x === "number" && Number.isFinite(value.x) && typeof value.y === "number" && Number.isFinite(value.y);
-
-const selectionForPointer = (
-  selectedWidgetIds: readonly string[],
-  widgetId: string,
-  mode: PointerSelectionMode
-): string[] => {
-  if (mode === "replace") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : [widgetId];
-  if (mode === "add") return selectedWidgetIds.includes(widgetId) ? [...selectedWidgetIds] : uniqueWidgetIds([...selectedWidgetIds, widgetId]);
-  return selectedWidgetIds.includes(widgetId)
-    ? selectedWidgetIds.filter((candidateId) => candidateId !== widgetId)
-    : uniqueWidgetIds([...selectedWidgetIds, widgetId]);
-};
-
-const toggleSelectedWidgetIds = (selectedWidgetIds: readonly string[], touchedWidgetIds: readonly string[]): string[] => {
-  const touched = new Set(touchedWidgetIds);
-  const selected = new Set(selectedWidgetIds);
-  return [
-    ...selectedWidgetIds.filter((widgetId) => !touched.has(widgetId)),
-    ...touchedWidgetIds.filter((widgetId) => !selected.has(widgetId))
-  ];
-};
-
 const keyDelta = (key: string, increment: number): CanvasPoint | null => {
   if (key === "ArrowLeft") return { x: -increment, y: 0 };
   if (key === "ArrowRight") return { x: increment, y: 0 };
@@ -1362,21 +1277,3 @@ const placeCaretFromPoint = (element: HTMLElement, clientX: number, clientY: num
 };
 
 const formatPixelValue = (value: number): string => new Intl.NumberFormat("en-US").format(Math.round(value));
-
-const heightForCentredBottom = (gesture: LayoutGesture, pointerDelta: number): number => {
-  const desiredBottom = gesture.initialStageBottom + pointerDelta;
-  const relativeBottom = desiredBottom - gesture.shellTop;
-  return relativeBottom <= gesture.shellHeight
-    ? Math.max(0, relativeBottom * 2 - gesture.shellHeight)
-    : relativeBottom;
-};
-
-const layoutEdgeScrollStep = (shell: HTMLElement, clientY: number): number => {
-  // Start only as the pointer reaches the actual editor edge. A generous zone
-  // would make an ordinary short downward resize begin scrolling prematurely.
-  const edgeZone = 16;
-  const remainingDistance = shell.getBoundingClientRect().bottom - clientY;
-  if (remainingDistance >= edgeZone) return 0;
-  const intensity = Math.min(1, Math.max(0, (edgeZone - remainingDistance) / edgeZone));
-  return Math.max(2, Math.round(4 + intensity * 12));
-};

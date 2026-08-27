@@ -31,9 +31,35 @@ import { CanvasEditor } from "./canvas-editor.js";
 import { emptyCanvasSelection, normalizeCanvasSelection, selectionWithoutWidget, type CanvasSelection } from "./canvas-selection.js";
 import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
+import {
+  clampPercentage,
+  colorFromHexInput,
+  colorFromHsv,
+  colorPickerPosition,
+  hexValueForColor,
+  projectColorLibraryLargeSlots,
+  projectColorLibrarySmallSlots
+} from "./color-control-model.js";
 import { DraftSession, type DraftSessionSnapshot } from "./draft-session.js";
 import { matchesLetterShortcut } from "./editor-shortcuts.js";
+import { WidgetTypeIcon } from "./studio-icons.js";
+import { LayersPanel } from "./layers-panel.js";
 import { SystemScreen } from "./system-screen.js";
+import { PreviewControls } from "./preview-controls.js";
+import { PagesPanel } from "./pages-panel.js";
+import { EditorControlTip, FloatingPanel } from "./studio-primitives.js";
+import { StudioDock } from "./studio-dock.js";
+import { saveFiniteStyle } from "./style-number.js";
+import { PictureInspector, ShapeInspector } from "./widget-inspectors.js";
+import {
+  initialPreviewOptions,
+  type EditorPanel,
+  type PreviewDevice,
+  type PreviewOptions,
+  type PreviewPanel,
+  type SurfaceMode,
+  type TextControl
+} from "./studio-types.js";
 
 interface Identity {
   email: string;
@@ -50,14 +76,7 @@ interface StudioProject {
   publishedRevisionId: string | null;
 }
 
-type SurfaceMode = "canvas" | "preview";
-type PreviewPanel = "settings" | "share" | null;
-type PreviewDevice = "desktop" | "tablet" | "mobile";
 type NewWidgetType = "text" | "rectangle" | "ellipse";
-type TextControl = "edit-menu" | "typography" | "edit-align" | "text-color" | "align" | "rotate" | null;
-type EditorPanel = "pages" | "devices" | "layers" | "widgets" | "background" | "guides" | "settings" | "inspector" | null;
-type EditorDockIconName = "pages" | "devices" | "layers" | "widgets";
-type EditorUtilityDockIconName = "guides" | "settings";
 type StudioOperation = "asset-upload" | "authentication" | "publishing" | "session";
 
 interface ImageAsset {
@@ -94,34 +113,7 @@ interface LayerPointerDrag {
   startY: number;
 }
 
-interface PreviewOptions {
-  buttonsOnTop: boolean;
-  customCursor: boolean;
-  navigationArrows: boolean;
-  pageCounter: boolean;
-  progressiveImages: boolean;
-  projectMenu: boolean;
-  readymagBranding: boolean;
-  shareButton: boolean;
-  stackPages: boolean;
-}
 
-const initialPreviewOptions = (): PreviewOptions => ({
-  buttonsOnTop: false,
-  customCursor: false,
-  navigationArrows: false,
-  pageCounter: false,
-  progressiveImages: false,
-  projectMenu: false,
-  readymagBranding: true,
-  shareButton: false,
-  stackPages: false
-});
-
-// Palette slots are deliberately physical positions. New colors start in the
-// compact rows, leaving the larger slots available for deliberate promotion.
-const projectColorLibrarySmallSlots = Array.from({ length: 14 }, (_, index) => index);
-const projectColorLibraryLargeSlots = Array.from({ length: 8 }, (_, index) => index + projectColorLibrarySmallSlots.length);
 // Contextual controls belong to the current selection. A pointer-down on any
 // selected widget (or its selection frame) continues the same edit instead of
 // being treated as an outside click that dismisses its settings panel.
@@ -149,59 +141,6 @@ const selectedWidgetType = (widgets: readonly Widget[]): Widget["type"] | null =
 const isTextWidget = (widget: Widget): widget is TextWidget => widget.type === "text";
 const isShapeWidget = (widget: Widget): widget is ShapeWidget => widget.type === "shape";
 const isPictureWidget = (widget: Widget): widget is PictureWidget => widget.type === "picture";
-
-const EditorDockIcon = ({ name, pageCount = 1 }: { name: EditorDockIconName; pageCount?: number }) => {
-  if (name === "pages") {
-    return <span aria-hidden="true" className="editor-dock-icon editor-dock-icon-pages"><span className={pageCount > 9 ? "is-compact" : undefined}>{pageCount}</span></span>;
-  }
-
-  if (name === "devices") {
-    return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><rect height="14" rx="1.5" width="19" x="6.5" y="5.5" /><path d="M3.5 24.5h25" /></svg>;
-  }
-
-  if (name === "layers") {
-    return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><path d="m16 3.5 12 7-12 7-12-7 12-7Z" /><path d="m4 16 12 7 12-7M4 21.5l12 7 12-7" /></svg>;
-  }
-
-  return <svg aria-hidden="true" className="editor-dock-icon" viewBox="0 0 32 32"><path d="M16 3.5v25M3.5 16h25" /></svg>;
-};
-
-const EditorUtilityDockIcon = ({ name }: { name: EditorUtilityDockIconName }) => {
-  if (name === "guides") {
-    return <svg aria-hidden="true" className="editor-utility-dock-icon" viewBox="0 0 32 32"><path d="M8 4v24M16 4v24M24 4v24" /></svg>;
-  }
-  return <svg aria-hidden="true" className="editor-utility-dock-icon" viewBox="0 0 32 32"><path d="M6 8h20M6 16h20M6 24h20" /><circle cx="12" cy="8" r="2.2" /><circle cx="21" cy="16" r="2.2" /><circle cx="15" cy="24" r="2.2" /></svg>;
-};
-
-const EditorPreviewIcon = () => <svg aria-hidden="true" className="editor-preview-icon" viewBox="0 0 36 36"><path d="M3.5 18s5.4-9 14.5-9 14.5 9 14.5 9-5.4 9-14.5 9S3.5 18 3.5 18Z" /><circle cx="18" cy="18" r="5.5" /></svg>;
-
-const EditorControlTip = ({ label, position = "top" }: { label: string; position?: "top" | "left" }) =>
-  <span aria-hidden="true" className={`editor-control-tip editor-control-tip-${position}`}>{label}</span>;
-
-type WidgetIconKind = "text" | "picture" | "rectangle" | "ellipse";
-
-const WidgetTypeIcon = ({ className, kind }: { className: string; kind: WidgetIconKind }) => {
-  const icon = {
-    text: { className: "text-symbol", symbol: "T" },
-    picture: { className: "picture-symbol", symbol: "▧" },
-    rectangle: { className: "shape-symbol", symbol: "■" },
-    ellipse: { className: "ellipse-symbol", symbol: "●" }
-  }[kind];
-  return <span aria-hidden="true" className={`${className} ${icon.className}`}>{icon.symbol}</span>;
-};
-
-const PreviewSettingsIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m12.7 4.8 14.6 0 7.3 7.3v15.8l-7.3 7.3H12.7l-7.3-7.3V12.1l7.3-7.3Z" /><path d="M10.2 20s3.6-5.5 9.8-5.5 9.8 5.5 9.8 5.5-3.6 5.5-9.8 5.5-9.8-5.5-9.8-5.5Z" /><circle cx="20" cy="20" r="3.1" /></svg>;
-const PreviewShareIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="M20 30V5" /><path d="m11.5 13.5L20 5l8.5 8.5" /><path d="M8 19.5v13h24v-13" /></svg>;
-const PreviewEditIcon = () => <svg aria-hidden="true" className="preview-control-icon" viewBox="0 0 40 40"><path d="m9 31 4.2-10.1L27.1 7l5.9 5.9-13.9 13.9L9 31Z" /><path d="m23.5 10.6 5.9 5.9" /></svg>;
-const LayerVisibilityIcon = ({ visible }: { visible: boolean }) => <svg aria-hidden="true" className="layer-action-icon" viewBox="0 0 24 24">
-  <path d="M2.7 12s3.4-5.6 9.3-5.6 9.3 5.6 9.3 5.6-3.4 5.6-9.3 5.6S2.7 12 2.7 12Z" />
-  <circle cx="12" cy="12" r="2.9" />
-  {!visible && <path d="m4.1 4.1 15.8 15.8" />}
-</svg>;
-const LayerLockIcon = ({ locked }: { locked: boolean }) => <svg aria-hidden="true" className="layer-action-icon" viewBox="0 0 24 24">
-  <rect height="10.4" rx="1.6" width="12.2" x="5.9" y="10.3" />
-  <path d={locked ? "M8.6 10.3V7.6a3.4 3.4 0 0 1 6.8 0v2.7" : "M8.6 10.3V7.6a3.4 3.4 0 0 1 6.2-1.9"} />
-</svg>;
 
 export const StudioApp = () => {
   const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
@@ -1382,7 +1321,9 @@ export const StudioApp = () => {
       // Keep the active text popover for the same target: it is a continuation
       // of that text edit, not an outside click. Selecting another text still
       // starts a fresh contextual editing session.
-      if (selectedWidgetId !== widgetId) setTextControl(null);
+      if (selectedWidgetId !== widgetId) {
+        setTextControl(null);
+      }
       return;
     }
     setTextControl(null);
@@ -1472,184 +1413,71 @@ export const StudioApp = () => {
         </section>
       </section>
 
-      <button aria-label="Back to projects" className="editor-home-button" onClick={navigateHome} type="button">S<EditorControlTip label="Projects" /></button>
-
-      <nav aria-label="Editor panels" className="editor-dock editor-dock-left">
-        <button aria-label="Pages" aria-pressed={editorPanel === "pages"} onClick={() => togglePanel("pages")} type="button"><EditorDockIcon name="pages" pageCount={project.draftDocument.pages.length} /><EditorControlTip label="Pages (M)" /></button>
-        <button aria-label="Devices" aria-pressed={editorPanel === "devices"} onClick={() => togglePanel("devices")} type="button"><EditorDockIcon name="devices" /><EditorControlTip label="Devices (D)" /></button>
-        <button aria-label="Layers" aria-pressed={editorPanel === "layers"} onClick={() => togglePanel("layers")} type="button"><EditorDockIcon name="layers" /><EditorControlTip label="Layers (Q)" /></button>
-        <button aria-label="Widgets" aria-pressed={editorPanel === "widgets"} onClick={() => togglePanel("widgets")} type="button"><EditorDockIcon name="widgets" /><EditorControlTip label="Add widget (W)" /></button>
-      </nav>
-
-      <nav aria-label="Canvas tools" className="editor-dock editor-dock-right">
-        <button aria-label="Guides" aria-pressed={editorPanel === "guides"} onClick={() => { setSurfaceMode("canvas"); togglePanel("guides"); }} type="button"><EditorUtilityDockIcon name="guides" /><EditorControlTip label="Grid and Layout" /></button>
-        <button aria-label="Project settings" aria-pressed={editorPanel === "settings"} onClick={() => togglePanel("settings")} type="button"><EditorUtilityDockIcon name="settings" /><EditorControlTip label="Project settings" /></button>
-      </nav>
-      <button
-        aria-label="Preview"
-        aria-pressed={false}
-        className="editor-preview-button"
-        disabled={busy}
-        onClick={enterPreview}
-        type="button"
-      ><EditorPreviewIcon /><EditorControlTip label="Preview (P)" /></button>
+      <StudioDock
+        busy={busy}
+        editorPanel={editorPanel}
+        onHome={navigateHome}
+        onOpenPreview={enterPreview}
+        onTogglePanel={(panel) => {
+          if (panel === "guides") setSurfaceMode("canvas");
+          togglePanel(panel);
+        }}
+        pageCount={project.draftDocument.pages.length}
+      />
 
       {editorPanel === "pages" && (
-        <aside aria-label="Pages" className="editor-floating-panel editor-panel-left panel-origin-pages pages-panel">
-          <header className="pages-panel-heading">
-            <h2>Pages</h2>
-            <span aria-hidden="true" className="pages-panel-heading-tools"><i>←</i><i>→</i><b>■</b><b>▪</b></span>
-          </header>
-          <div className="page-panel-list">
-            {project.draftDocument.pages.map((candidate, index) => {
-              const selected = candidate.id === page.id;
-              const draft = pageDrafts[candidate.id] ?? { title: candidate.title, slug: candidate.slug };
-              return <article
-                aria-label={`Page ${index + 1}: ${candidate.title}`}
-                aria-roledescription="Draggable page"
-                className={`page-panel-card${selected ? " is-selected" : ""}${draggedPageId === candidate.id ? " is-dragging" : ""}`}
-                draggable={!busy}
-                key={candidate.id}
-                onDragEnd={() => setDraggedPageId(null)}
-                onDragOver={(event) => event.preventDefault()}
-                onDragStart={(event) => beginPageDrag(candidate.id, event)}
-                onDrop={(event) => void finishPageDrop(candidate.id, event)}
-              >
-                <button
-                  aria-label={`Open ${candidate.title}`}
-                  aria-pressed={selected}
-                  className="page-panel-thumbnail"
-                  onClick={() => { setPageId(candidate.id); setSelection(emptyCanvasSelection()); }}
-                  style={{ background: pageBackgroundColor(candidate.background, candidate.canvas.background) }}
-                  type="button"
-                >
-                  <span>{index + 1}</span>
-                </button>
-                {selected && <div className="page-panel-actions">
-                  <button aria-label="Duplicate page" disabled={busy} onClick={() => void duplicatePage(candidate.id)} type="button"><span className="page-duplicate-icon" /></button>
-                  <button aria-label="Delete page" disabled={busy || project.draftDocument.pages.length === 1} onClick={() => void deletePage(candidate.id)} type="button">×</button>
-                </div>}
-                <div className="page-panel-fields">
-                  <label>
-                    <span>{index + 1}. <em>Page title</em></span>
-                    <input
-                      aria-label={`Page title for page ${index + 1}`}
-                      disabled={busy}
-                      onBlur={(event) => {
-                        if (event.relatedTarget instanceof HTMLInputElement && event.currentTarget.closest(".page-panel-fields")?.contains(event.relatedTarget)) return;
-                        void savePageDetails(candidate.id);
-                      }}
-                      onChange={(event) => changePageDraft(candidate.id, { title: event.currentTarget.value })}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") event.currentTarget.blur();
-                        if (event.key === "Escape") { discardPageDraft(candidate.id); event.currentTarget.blur(); }
-                      }}
-                      value={draft.title}
-                    />
-                  </label>
-                  <label className="page-panel-url-field">
-                    <span>/</span>
-                    <input
-                      aria-label={`Custom URL for page ${index + 1}`}
-                      disabled={busy}
-                      onBlur={(event) => {
-                        if (event.relatedTarget instanceof HTMLInputElement && event.currentTarget.closest(".page-panel-fields")?.contains(event.relatedTarget)) return;
-                        void savePageDetails(candidate.id);
-                      }}
-                      onChange={(event) => changePageDraft(candidate.id, { slug: event.currentTarget.value })}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") event.currentTarget.blur();
-                        if (event.key === "Escape") { discardPageDraft(candidate.id); event.currentTarget.blur(); }
-                      }}
-                      value={draft.slug}
-                    />
-                  </label>
-                </div>
-              </article>;
-            })}
-          </div>
-          <footer className="page-panel-footer">
-            <button aria-label="Add page" disabled={busy} onClick={() => void addPage()} type="button">+</button>
-            <p>Drag pages to reorder</p>
-          </footer>
-        </aside>
+        <PagesPanel
+          backgroundFor={pageBackgroundColor}
+          busy={busy}
+          draggedPageId={draggedPageId}
+          onAdd={() => void addPage()}
+          onBeginDrag={beginPageDrag}
+          onChangeDraft={changePageDraft}
+          onDelete={(id) => void deletePage(id)}
+          onDiscardDraft={discardPageDraft}
+          onDuplicate={(id) => void duplicatePage(id)}
+          onEndDrag={() => setDraggedPageId(null)}
+          onFinishDrop={(id, event) => void finishPageDrop(id, event)}
+          onOpen={(id) => { setPageId(id); setSelection(emptyCanvasSelection()); }}
+          onSaveDetails={(id) => void savePageDetails(id)}
+          pageDrafts={pageDrafts}
+          pageId={page.id}
+          pages={project.draftDocument.pages}
+        />
       )}
 
       {editorPanel === "devices" && (
-        <aside aria-label="Devices" className="editor-floating-panel editor-panel-left panel-origin-devices devices-panel">
+        <FloatingPanel ariaLabel="Devices" className="editor-panel-left panel-origin-devices devices-panel">
           <header><h2>Devices</h2><span>D</span></header>
           <button aria-label="Desktop" aria-pressed={layout === "desktop"} onClick={() => setLayout("desktop")} type="button"><small>{page.canvas.width}</small><span>▱</span><strong>Primary</strong></button>
           <button aria-label="Mobile" aria-pressed={layout === "mobile"} onClick={() => setLayout("mobile")} type="button"><small>{page.mobileCanvasOverride?.width ?? 390}</small><span>▯</span><strong>Mobile</strong></button>
           <p>Each device keeps sparse geometry overrides while sharing content.</p>
-        </aside>
+        </FloatingPanel>
       )}
 
       {editorPanel === "layers" && (
-        <aside aria-label="Layers" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers layers-panel">
-          <header><h2>Layers</h2><span>•••</span></header>
-          <div className="layer-panel-list">
-            <div className="layer-panel-widget-list" ref={layerListRef}>
-              {layerWidgets.map((candidate) => {
-                const label = layerLabelFor(candidate);
-                const visible = resolveWidget(candidate, layout).visible;
-                const locked = candidate.locked === true;
-                const selected = selectedWidgetIds.includes(candidate.id);
-                return (
-                  <div
-                    aria-roledescription="Draggable layer"
-                    className={`layer-panel-row${draggedLayerId === candidate.id ? " is-dragging" : ""}${visible ? "" : " is-hidden"}${selected ? " is-selected" : ""}`}
-                    data-layer-id={candidate.id}
-                    key={candidate.id}
-                    onPointerCancel={cancelLayerDrag}
-                    onPointerDown={(event) => beginLayerDrag(candidate.id, event)}
-                    onPointerMove={continueLayerDrag}
-                    onPointerUp={endLayerDrag}
-                    style={draggedLayerId === candidate.id && layerPointerDrag
-                      ? { transform: `translateY(${layerPointerDrag.offsetY}px)` }
-                      : undefined}
-                  >
-                    <button
-                      aria-label={`Layer: ${label}`}
-                      aria-pressed={selected}
-                      className="layer-panel-select"
-                      onClick={() => selectLayer(candidate.id)}
-                      type="button"
-                    >
-                      <WidgetTypeIcon className="layer-icon" kind={widgetIconKind(candidate)} />
-                      <strong title={label}>{label}</strong>
-                    </button>
-                    <div aria-label={`Layer controls for ${label}`} className="layer-panel-actions">
-                      <button
-                        aria-label={`${visible ? "Hide" : "Show"} ${label}`}
-                        aria-pressed={visible}
-                        className="layer-panel-action layer-visibility-action"
-                        disabled={busy}
-                        onClick={() => void setLayerVisibility(candidate.id, !visible)}
-                        type="button"
-                      ><LayerVisibilityIcon visible={visible} /></button>
-                      <button
-                        aria-label={`${locked ? "Unlock" : "Lock"} ${label}`}
-                        aria-pressed={locked}
-                        className="layer-panel-action layer-lock-action"
-                        disabled={busy}
-                        onClick={() => void setLayerLocked(candidate.id, !locked)}
-                        type="button"
-                      ><LayerLockIcon locked={locked} /></button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <button aria-label="Background" className="background-layer-row" onClick={() => setEditorPanel("background")} type="button">
-              <span aria-hidden="true" className="layer-icon is-background" style={backgroundColorStyle} />
-              <strong>Background</strong>
-            </button>
-          </div>
-        </aside>
+        <LayersPanel
+          backgroundColorStyle={backgroundColorStyle}
+          busy={busy}
+          draggedLayerId={draggedLayerId}
+          dragOffsetY={layerPointerDrag?.offsetY ?? null}
+          layerListRef={layerListRef}
+          layerWidgets={layerWidgets}
+          layout={layout}
+          onBeginDrag={beginLayerDrag}
+          onCancelDrag={cancelLayerDrag}
+          onContinueDrag={continueLayerDrag}
+          onEndDrag={endLayerDrag}
+          onOpenBackground={() => setEditorPanel("background")}
+          onSelect={selectLayer}
+          onSetLocked={(id, locked) => void setLayerLocked(id, locked)}
+          onSetVisibility={(id, visible) => void setLayerVisibility(id, visible)}
+          selectedWidgetIds={selectedWidgetIds}
+        />
       )}
 
       {editorPanel === "background" && (
-        <aside aria-label="Page background" className="editor-floating-panel editor-panel-left is-dark panel-origin-layers background-panel">
+        <FloatingPanel ariaLabel="Page background" className="editor-panel-left is-dark panel-origin-layers background-panel">
           <div className="background-picker-body">
             {activeBackgroundTab === "color" && <ColorPicker
               busy={busy}
@@ -1700,7 +1528,7 @@ export const StudioApp = () => {
             <button aria-label="Slideshow" aria-selected={activeBackgroundTab === "slideshow"} onClick={() => setBackgroundPanelTab("slideshow")} role="tab" title="Slideshow" type="button"><span aria-hidden="true" className="background-mode-slideshow" /></button>
             <button aria-label="Video" aria-selected={activeBackgroundTab === "video"} onClick={() => { setBackgroundPanelTab("video"); void loadVideoLibrary(); }} role="tab" title="Video" type="button"><span aria-hidden="true" className="background-mode-video" /></button>
           </div>
-        </aside>
+        </FloatingPanel>
       )}
 
       {editorPanel === "guides" && (
@@ -1716,7 +1544,7 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "widgets" && (
-        <aside aria-label="Widgets" className="editor-floating-panel editor-panel-left is-dark panel-origin-widgets widgets-panel">
+        <FloatingPanel ariaLabel="Widgets" className="editor-panel-left is-dark panel-origin-widgets widgets-panel">
           <header><h2>Widgets</h2></header>
           <div className="widget-palette">
             <button aria-label="Text" disabled={busy} onClick={() => void createWidget("text")} type="button"><WidgetTypeIcon className="widget-symbol" kind="text" /><strong>Text</strong></button>
@@ -1728,11 +1556,11 @@ export const StudioApp = () => {
           </div>
           <h3>Presets</h3>
           <p>Reusable presets arrive with the richer styling milestone.</p>
-        </aside>
+        </FloatingPanel>
       )}
 
       {editorPanel === "settings" && (
-        <aside aria-label="Project settings" className="editor-floating-panel editor-panel-right panel-origin-settings project-settings-panel">
+        <FloatingPanel ariaLabel="Project settings" className="editor-panel-right panel-origin-settings project-settings-panel">
           <header><h2>Project settings</h2></header>
           <dl>
             <div><dt>Title</dt><dd>{project.name}</dd></div>
@@ -1746,11 +1574,11 @@ export const StudioApp = () => {
           <button className="settings-row" disabled type="button">Export <span>Planned</span></button>
           <button className="button publish-button" disabled={busy} onClick={() => void publish()} type="button">Publish revision</button>
           <a className="button button-quiet" href={`${publicViewerOrigin}/p/${project.slug}`} rel="noreferrer" target="_blank">Open Viewer</a>
-        </aside>
+        </FloatingPanel>
       )}
 
       {editorPanel === "inspector" && compatibleSelectedWidgetType !== "text" && widget?.type !== "text" && (
-        <aside aria-label="Widget properties" className="editor-floating-panel editor-panel-right panel-origin-inspector inspector-panel">
+        <FloatingPanel ariaLabel="Widget properties" className="editor-panel-right panel-origin-inspector inspector-panel">
           <header><h2>{selectedWidgets.length > 1 ? `${selectedWidgets.length} ${widget?.type ?? "widget"}s` : widget?.name ?? "Properties"}</h2><span>{layout}</span></header>
           {widget && resolvedWidget ? (
             <section className="property-group">
@@ -1786,7 +1614,7 @@ export const StudioApp = () => {
               </>}
             </section>
           ) : <p className="no-selection">Select a widget on the canvas or in Layers to edit it.</p>}
-        </aside>
+        </FloatingPanel>
       )}
 
       {surfaceMode === "canvas" && compatibleSelectedWidgetType === "text" && widget?.type === "text" && resolvedWidget && (
@@ -1826,107 +1654,6 @@ export const StudioApp = () => {
     </main>
   );
 };
-
-const PreviewControls = ({
-  busy,
-  canShare,
-  device,
-  onCopyLink,
-  onDeviceChange,
-  onEdit,
-  onPanelChange,
-  onPublish,
-  onToggleOption,
-  options,
-  panel
-}: {
-  busy: boolean;
-  canShare: boolean;
-  device: PreviewDevice;
-  onCopyLink: () => void;
-  onDeviceChange: (device: PreviewDevice) => void;
-  onEdit: () => void;
-  onPanelChange: (panel: PreviewPanel) => void;
-  onPublish: () => void;
-  onToggleOption: (key: keyof PreviewOptions, value: boolean) => void;
-  options: PreviewOptions;
-  panel: PreviewPanel;
-}) => <>
-  <nav aria-label="Preview controls" className={`preview-controls${options.buttonsOnTop ? " is-on-top" : ""}`}>
-    <button aria-label="Publish preview" className="preview-publish-button" disabled={busy} onClick={onPublish} type="button">Publish<EditorControlTip label="Publish" /></button>
-    <button
-      aria-label="Preview settings"
-      aria-pressed={panel === "settings"}
-      className="preview-round-button"
-      onClick={() => onPanelChange(panel === "settings" ? null : "settings")}
-      type="button"
-    ><PreviewSettingsIcon /><EditorControlTip label="Viewer settings" /></button>
-    <button
-      aria-label="Share and submit"
-      aria-pressed={panel === "share"}
-      className="preview-round-button"
-      onClick={() => onPanelChange(panel === "share" ? null : "share")}
-      type="button"
-    ><PreviewShareIcon /><EditorControlTip label="Share & Submit" /></button>
-    <button aria-label="Edit project" className="preview-round-button" onClick={onEdit} type="button"><PreviewEditIcon /><EditorControlTip label="Edit (P)" /></button>
-  </nav>
-
-  {panel === "settings" && <aside aria-label="Preview settings" className={`preview-floating-panel preview-settings-panel${options.buttonsOnTop ? " is-controls-on-top" : ""}`}>
-    <header><h2>Desktop</h2></header>
-    <button
-      aria-pressed={options.stackPages}
-      className="preview-stack-button"
-      onClick={() => onToggleOption("stackPages", !options.stackPages)}
-      type="button"
-    >Stack all pages vertically</button>
-    <button
-      aria-label="Navigation arrows"
-      aria-pressed={options.navigationArrows}
-      className="preview-navigation-button"
-      onClick={() => onToggleOption("navigationArrows", !options.navigationArrows)}
-      type="button"
-    ><span>Navigation<br />arrows</span></button>
-    <div className="preview-toggle-list">
-      <PreviewToggle checked={options.projectMenu} label="Project menu" onChange={(checked) => onToggleOption("projectMenu", checked)} />
-      <PreviewToggle checked={options.shareButton} label="Share button" onChange={(checked) => onToggleOption("shareButton", checked)} />
-      <PreviewToggle checked={options.pageCounter} label="Page counter" onChange={(checked) => onToggleOption("pageCounter", checked)} />
-      <PreviewToggle checked={options.buttonsOnTop} label="Buttons on top" onChange={(checked) => onToggleOption("buttonsOnTop", checked)} />
-      <PreviewToggle checked={options.readymagBranding} label="SteadyMag branding" onChange={(checked) => onToggleOption("readymagBranding", checked)} variant="brand" />
-      <span aria-hidden="true" className="preview-settings-divider" />
-      <PreviewToggle checked={options.customCursor} label="Use custom cursor" onChange={(checked) => onToggleOption("customCursor", checked)} />
-      <PreviewToggle checked={options.progressiveImages} label="Progressive images" onChange={(checked) => onToggleOption("progressiveImages", checked)} />
-    </div>
-    <footer aria-label="Preview device" className="preview-device-tabs">
-      <button aria-pressed={device === "desktop"} onClick={() => onDeviceChange("desktop")} type="button">Desktop</button>
-      <button aria-pressed={device === "tablet"} onClick={() => onDeviceChange("tablet")} type="button">Tablet</button>
-      <button aria-pressed={device === "mobile"} onClick={() => onDeviceChange("mobile")} type="button">Mobile</button>
-    </footer>
-  </aside>}
-
-  {panel === "share" && <aside aria-label="Share and submit" className={`preview-floating-panel preview-share-panel${options.buttonsOnTop ? " is-controls-on-top" : ""}`}>
-    <header><h2>Share &amp; Submit</h2></header>
-    <p>To share your project or submit to Examples, it has to be published.</p>
-    <button disabled={!canShare} onClick={onCopyLink} type="button">Copy Link</button>
-    <button disabled type="button">Examples</button>
-    <div aria-hidden="true" className="preview-share-divider" />
-    <h2>Export</h2>
-  </aside>}
-</>;
-
-const PreviewToggle = ({
-  checked,
-  label,
-  onChange,
-  variant
-}: {
-  checked: boolean;
-  label: string;
-  onChange: (checked: boolean) => void;
-  variant?: "brand";
-}) => <div className={`preview-toggle${variant ? ` is-${variant}` : ""}`}>
-  <span>{label}</span>
-  <button aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} role="switch" type="button"><i /></button>
-</div>;
 
 /** Shared Readymag-style color control for page, text, and future widget colors. */
 const ColorPicker = ({
@@ -2040,12 +1767,14 @@ const ColorPicker = ({
     if (mode === "surface") updateSurface(event);
     else updateHue(event);
     dragModeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const nextColor = colorFromHsv(pickerRef.current);
     if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
   };
 
-  const cancelDrag = (): void => {
+  const cancelDrag = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     dragModeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const next = colorPickerPosition(color);
     pickerRef.current = next;
     setPicker(next);
@@ -2348,16 +2077,21 @@ const BackgroundOpacityControl = ({
           onChange({ ...background, opacity: next / 100 });
         }
       }}
-      onPointerCancel={() => {
+      onPointerCancel={(event) => {
         draggingRef.current = false;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         opacityRef.current = Math.round((background.opacity ?? 1) * 100);
         setOpacity(opacityRef.current);
         onPreview(null);
       }}
-      onPointerDown={() => { draggingRef.current = true; }}
-      onPointerUp={() => {
+      onPointerDown={(event) => {
+        draggingRef.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerUp={(event) => {
         if (!draggingRef.current) return;
         draggingRef.current = false;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         commit();
       }}
       step={1}
@@ -2509,15 +2243,16 @@ const TextContextControls = ({
   widget: TextWidget;
 }) => {
   const toggle = (control: Exclude<TextControl, null>): void => onControlChange(activeControl === control ? null : control);
-  const colorSelectionRef = useRef<TextSelectionRange | null>(null);
   const isEditingSubmenu = activeControl === "edit-menu" || activeControl === "typography" || activeControl === "edit-align" || activeControl === "text-color";
+  const colorSelectionRef = useRef<TextSelectionRange | null>(null);
 
-  useEffect(() => { colorSelectionRef.current = null; }, [widget.id]);
+  useEffect(() => {
+    colorSelectionRef.current = null;
+  }, [widget.id]);
 
   const captureTextSelection = (): void => {
-    // Always replace the saved range, including with null. A collapsed caret
-    // must not reuse an old word selection after the author has clicked back
-    // into the same Text widget.
+    // Always replace the stored range: a new collapsed selection must not
+    // accidentally recolour an older range from a previous edit session.
     colorSelectionRef.current = textSelectionRangeFor(widget.id);
   };
 
@@ -2827,105 +2562,6 @@ const QuarterTurnIcon = ({ direction }: { direction: "clockwise" | "counterclock
 const FlipHorizontalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M14 7v14" /><path d="m5 22 8-14v14Z" fill="currentColor" stroke="none" /><path d="m23 22-8-14v14Z" fill="#bbb" stroke="none" /></svg>;
 const FlipVerticalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M7 14h14" /><path d="m22 5-14 8h14Z" fill="#bbb" stroke="none" /><path d="m22 23-14-8h14Z" fill="currentColor" stroke="none" /></svg>;
 
-const ShapeInspector = ({
-  busy,
-  onSaveStyle,
-  widget
-}: {
-  busy: boolean;
-  onSaveStyle: (patch: Omit<ShapeStylePatch, "type">) => void;
-  widget: ShapeWidget;
-}) => <div className="style-grid">
-  <label>
-    Shape type
-    <select disabled={busy} onChange={(event) => onSaveStyle({ shape: event.target.value as ShapeWidget["content"]["shape"] })} value={widget.content.shape}>
-      <option value="rectangle">Rectangle</option>
-      <option value="ellipse">Ellipse</option>
-    </select>
-  </label>
-  <label>
-    Fill
-    <input disabled={busy} onChange={(event) => onSaveStyle({ fill: event.target.value })} type="color" value={widget.style.fill} />
-  </label>
-  <label>
-    Corner radius
-    <input defaultValue={widget.style.borderRadius} disabled={busy} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.borderRadius, (value) => onSaveStyle({ borderRadius: value }))} step="any" type="number" />
-  </label>
-</div>;
-
-const PictureInspector = ({
-  batch,
-  busy,
-  draftVersion,
-  onChooseImage,
-  onSaveContent,
-  onSaveStyle,
-  widget
-}: {
-  batch: boolean;
-  busy: boolean;
-  draftVersion: number;
-  onChooseImage: () => void;
-  onSaveContent: (patch: { alt?: string; decorative?: boolean }) => void;
-  onSaveStyle: (patch: Omit<PictureStylePatch, "type">) => void;
-  widget: PictureWidget;
-}) => <>
-  {!batch && <button className="button button-quiet" disabled={busy} onClick={onChooseImage} type="button">Choose image</button>}
-  <div className="style-grid">
-    {!batch && <>
-      <label>
-        Alternative text
-        <input
-          defaultValue={widget.content.alt}
-          disabled={busy || widget.content.decorative}
-          key={`${widget.id}-alt-${draftVersion}`}
-          onBlur={(event) => {
-            if (event.currentTarget.value !== widget.content.alt) onSaveContent({ alt: event.currentTarget.value });
-          }}
-          type="text"
-        />
-      </label>
-      <label>
-        Decorative image
-        <input checked={widget.content.decorative} disabled={busy} onChange={(event) => onSaveContent({ decorative: event.currentTarget.checked })} type="checkbox" />
-      </label>
-    </>}
-    <label>
-      Image fit
-      <select disabled={busy} onChange={(event) => onSaveStyle({ objectFit: event.target.value as PictureWidget["style"]["objectFit"] })} value={widget.style.objectFit}>
-        <option value="cover">Cover</option>
-        <option value="contain">Contain</option>
-      </select>
-    </label>
-    <label>
-      Focal X
-      <input defaultValue={widget.style.focalPoint.x} disabled={busy} key={`${widget.id}-focal-x-${draftVersion}`} max={1} min={0} onBlur={(event) => saveBoundedStyle(event.currentTarget.value, widget.style.focalPoint.x, (x) => onSaveStyle({ focalPoint: { ...widget.style.focalPoint, x } }))} step="0.01" type="number" />
-    </label>
-    <label>
-      Focal Y
-      <input defaultValue={widget.style.focalPoint.y} disabled={busy} key={`${widget.id}-focal-y-${draftVersion}`} max={1} min={0} onBlur={(event) => saveBoundedStyle(event.currentTarget.value, widget.style.focalPoint.y, (y) => onSaveStyle({ focalPoint: { ...widget.style.focalPoint, y } }))} step="0.01" type="number" />
-    </label>
-  </div>
-</>;
-
-const saveFiniteStyle = (
-  rawValue: string,
-  currentValue: number,
-  save: (value: number) => void
-): void => {
-  const value = Number(rawValue);
-  if (Number.isFinite(value) && value !== currentValue) save(value);
-};
-
-const saveBoundedStyle = (
-  rawValue: string,
-  currentValue: number,
-  save: (value: number) => void
-): void => {
-  const value = Number(rawValue);
-  if (Number.isFinite(value) && value >= 0 && value <= 1 && value !== currentValue) save(value);
-};
-
 const pageBackgroundColor = (background: PageBackground, fallback: string): string =>
   background.type === "color" ? background.color : background.type === "image" ? background.color ?? fallback : fallback;
 
@@ -2933,7 +2569,8 @@ const pageBackgroundColor = (background: PageBackground, fallback: string): stri
 const textSelectionRangeFor = (widgetId: string): TextSelectionRange | null => {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-  const root = Array.from(document.querySelectorAll<HTMLElement>(".sm-text[data-widget-id]")).find((element) => element.dataset.widgetId === widgetId);
+  const root = Array.from(document.querySelectorAll<HTMLElement>(".sm-text[data-widget-id]"))
+    .find((element) => element.dataset.widgetId === widgetId);
   if (!root) return null;
   const range = selection.getRangeAt(0);
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
@@ -2983,62 +2620,6 @@ const orderWidgetsForLayerPanel = (widgets: readonly Widget[], layout: LayoutNam
   .map((widget, sourceIndex) => ({ widget, sourceIndex, zIndex: resolveWidget(widget, layout).geometry.zIndex }))
   .sort((left, right) => right.zIndex - left.zIndex || left.sourceIndex - right.sourceIndex)
   .map(({ widget }) => widget);
-
-const widgetIconKind = (widget: Widget): WidgetIconKind => {
-  if (widget.type === "text" || widget.type === "picture") return widget.type;
-  return widget.content.shape;
-};
-
-const layerLabelFor = (widget: Widget): string => {
-  if (widget.type !== "text") return widget.name;
-  const content = widget.content.text.replace(/\s+/g, " ").trim();
-  return content || "Text";
-};
-
-const colorFromHexInput = (value: string): string | null => {
-  const normalized = value.trim().replace(/^#/, "");
-  return /^[0-9a-f]{6}$/i.test(normalized) ? `#${normalized.toLowerCase()}` : null;
-};
-
-const hexValueForColor = (color: string): string => colorFromHexInput(color)?.slice(1).toUpperCase() ?? "000000";
-
-const colorPickerPosition = (color: string): { hue: number; saturation: number; value: number } => {
-  const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : "000000";
-  const red = Number.parseInt(normalized.slice(0, 2), 16) / 255;
-  const green = Number.parseInt(normalized.slice(2, 4), 16) / 255;
-  const blue = Number.parseInt(normalized.slice(4, 6), 16) / 255;
-  const maximum = Math.max(red, green, blue);
-  const minimum = Math.min(red, green, blue);
-  const delta = maximum - minimum;
-  if (delta === 0) return { hue: 0, saturation: 0, value: Math.round(maximum * 100) };
-  const saturation = delta / maximum;
-  const hue = maximum === red
-    ? 60 * (((green - blue) / delta) % 6)
-    : maximum === green
-      ? 60 * ((blue - red) / delta + 2)
-      : 60 * ((red - green) / delta + 4);
-  return {
-    hue: Math.round((hue + 360) % 360),
-    saturation: Math.round(saturation * 100),
-    value: Math.round(maximum * 100)
-  };
-};
-
-const colorFromHsv = ({ hue, saturation, value }: { hue: number; saturation: number; value: number }): string => {
-  const chroma = value / 100 * saturation / 100;
-  const hueSegment = ((hue % 360) + 360) % 360 / 60;
-  const secondary = chroma * (1 - Math.abs(hueSegment % 2 - 1));
-  const [red, green, blue] = hueSegment < 1 ? [chroma, secondary, 0]
-    : hueSegment < 2 ? [secondary, chroma, 0]
-      : hueSegment < 3 ? [0, chroma, secondary]
-        : hueSegment < 4 ? [0, secondary, chroma]
-          : hueSegment < 5 ? [secondary, 0, chroma]
-            : [chroma, 0, secondary];
-  const match = value / 100 - chroma;
-  return `#${[red, green, blue].map((channel) => Math.round((channel + match) * 255).toString(16).padStart(2, "0")).join("")}`;
-};
-
-const clampPercentage = (value: number): number => Math.round(Math.min(100, Math.max(0, value)));
 
 const makeWidget = ({
   type,

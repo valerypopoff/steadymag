@@ -49,10 +49,16 @@ Every page always has a solid base colour. The background type is one of:
 
 The background picker has solid, picture, slideshow, and video tabs. Before an
 image is selected, Picture exposes a compact upload/select surface rather than
-a modal. After selection it provides replace, opacity, fit, focal-X, focal-Y,
-and remove controls. Removing an image returns to the retained solid base. The
+a modal. After selection it provides replace, opacity, and remove controls.
+`fit` and focal point remain validated durable/rendered image fields, but the
+selected-image editor does not yet expose controls for changing them; treat
+that as pending Background/media panel work rather than supported authoring
+UI. Removing an image returns to the retained solid base. The
 opacity control visually interpolates from the chosen background colour to
-white and updates the visible background while dragged.
+white and updates the visible background while dragged. Its pointer interaction
+captures the active pointer: releasing outside the narrow range control commits
+the displayed opacity, while a browser cancellation restores the authoritative
+saved opacity and clears the preview.
 
 Background UI is editor chrome, but its durable values must produce the same
 Canvas/Preview/public output. The page box outline must remain legible on bright
