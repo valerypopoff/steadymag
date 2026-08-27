@@ -1,4 +1,6 @@
 export * from "./commands.js";
+export * from "./command-schema.js";
+export * from "./command-history.js";
 export * from "./assets.js";
 export * from "./geometry.js";
 export * from "./layout-scale.js";

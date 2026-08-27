@@ -2,6 +2,13 @@
 # distinct project name so its disposable PostgreSQL volume never affects a
 # developer's normal local instance.
 services:
+  app:
+    environment:
+      # The disposable browser target is exposed through Caddy's port 8081,
+      # so Studio must receive the same canonical public Viewer origin that
+      # E2E expects when it checks the Project Settings link.
+      PUBLIC_VIEWER_ORIGIN: http://viewer.localhost:8081
+
   caddy:
     ports: !override
       - "127.0.0.1:8081:80"

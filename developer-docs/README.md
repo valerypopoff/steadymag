@@ -24,6 +24,7 @@ same pull request and explain the intentional decision in the commit/PR.
 | --- | --- | --- |
 | [Feature status](feature-status.md) | Implemented scope, boundaries, and acceptance probes | all packages |
 | [Architecture and runtime](architecture-and-runtime.md) | service boundaries, request paths, configuration, storage | `apps/app`, `apps/studio`, `packages/renderer`, `scripts/dev.mjs` |
+| [Studio session and state](studio-session-and-state.md) | draft lifecycle, inverse history, selection and route/chrome invariants | `apps/studio/src/draft-session.ts`, `apps/studio/src/canvas-selection.ts`, `apps/studio/src/studio-app.tsx` |
 | [Refactor ownership map](architecture-ownership.md) | staged ownership boundaries and handoff rules | refactor target modules |
 | [Refactor decisions](decisions/README.md) | approved/deferred decisions that gate refactor phases | `refactor.md` D1–D5 |
 | [Document model and commands](document-model-and-commands.md) | persisted schema, validation, migrations, command semantics | `packages/document-model` |

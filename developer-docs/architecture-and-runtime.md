@@ -4,7 +4,7 @@
 
 | Component | Responsibility | Must not own |
 | --- | --- | --- |
-| `apps/studio` | React authoring UI, transient selection/gestures/popovers, serialized draft mutation client | document validation, public rendering semantics, direct database access |
+| `apps/studio` | React authoring UI, transient selection/gestures/popovers; `DraftSession` owns loading, the serialized draft mutation client, recovery, and session history | document validation, public rendering semantics, direct database access |
 | `apps/app` | Fastify HTTP boundary, sessions, PostgreSQL repositories, draft conflicts, immutable publishing, media authorization | Canvas interaction state or Studio-only chrome |
 | `packages/document-model` | schema v5 types, migration, validation, command application, page/layout resolution, geometry/text-colour utilities | React/HTTP/database knowledge |
 | `packages/renderer` | deterministic resolved-page HTML/CSS for Canvas, Preview, and public Viewer | persistence, authentication, selection/handles |
@@ -18,14 +18,17 @@ resolved document model.
 ## Request and mutation flow
 
 1. Studio discovers configuration/session and loads a project draft.
-2. UI intent becomes typed `ProjectCommand` values. Studio queues draft-changing
-   requests in one FIFO boundary and sends the version returned by the prior
-   accepted request as `expectedVersion`.
+2. UI intent becomes schema-derived canonical `ProjectCommand` values.
+   `DraftSession` queues draft-changing requests in one FIFO boundary per
+   active route generation and sends
+   the version returned by the prior accepted request as `expectedVersion`.
+   Its history stores forward/inverse command batches, never document snapshots.
 3. The App validates the wire command, loads the workspace-owned draft, applies
    it via `@steadymag/document-model`, validates all referenced assets, and
    saves only if the draft version still matches.
 4. A save increments the draft version. A mismatch returns a conflict and
-   Studio reloads the authoritative draft instead of retrying a stale gesture.
+   `DraftSession` reloads the authoritative draft, clears history, and cancels
+   queued intents based on the failed version instead of retrying them.
 5. Publish validates the draft/accessibility, snapshots the document plus asset
    manifest into a new immutable revision, and makes that revision public.
 
@@ -85,7 +88,9 @@ hostnames. See [Testing and operations](testing-and-operations.md).
 - session/bootstrap behaviour: `apps/app/src/services/auth-service.ts`
 - project lifecycle: `apps/app/src/services/project-service.ts`
 - storage adapter: `apps/app/src/storage/object-storage.ts`
-- client API and request queue: `apps/studio/src/client-api.ts`,
-  `apps/studio/src/studio-app.tsx`
+- client API: `apps/studio/src/client-api.ts`
+- draft lifecycle, FIFO queue, recovery, and history:
+  `apps/studio/src/draft-session.ts`
+- Studio composition and chrome: `apps/studio/src/studio-app.tsx`
 - shared visual output: `packages/renderer/src/viewer-page.tsx` and
   `packages/renderer/src/viewer-document.tsx`

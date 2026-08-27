@@ -34,10 +34,15 @@ must not be used to imply that an unlisted feature is available.
   Dock and floating settings interactions preserve it; only a Canvas
   interaction can replace or clear it. Hovering a Canvas element keeps the
   standard pointer and exposes only a non-interactive boundary outline.
-- The loaded Studio session supports Ctrl/Cmd+Z undo and Ctrl/Cmd+Shift+Z redo
-  for successful draft command batches. Native text-entry controls retain
-  their browser history; project switches and conflict recovery reset Studio
-  history rather than replaying stale snapshots.
+- The loaded `DraftSession` supports Ctrl/Cmd+Z undo and Ctrl/Cmd+Shift+Z redo
+  for successful draft command batches through reverse-order scoped inverses.
+  It never writes a complete document snapshot. Native text-entry controls
+  retain browser history; project switches and conflict recovery reset session
+  history and cancel queued stale intents rather than replaying them.
+- Selection is atomic: its primary widget is always a selected widget or null.
+  Route changes reset project-scoped selection, panels, asset choices, preview
+  mode, device mode, and unsaved page fields before another project's draft is
+  accepted. Canvas and Layers derive from the same selection state.
 - The Layers panel lists the actual stack front-to-back. Widget rows reorder
   live as the actual row follows the pointer and crosses another row's midpoint
   in either direction; release persists one normalized z-index order for the

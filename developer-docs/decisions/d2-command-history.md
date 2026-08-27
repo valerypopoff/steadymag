@@ -1,6 +1,6 @@
 # D2 — Command-based undo and redo
 
-**Status:** approved for Phase 1.
+**Status:** implemented; legacy decoder compatibility window remains open.
 
 ## Decision
 
@@ -18,12 +18,18 @@ after command normalization.
 
 ## Compatibility and acceptance
 
-The App decodes `restore-document` for one compatibility release while the new
-Studio stops emitting it. The Phase 0 browser fixture currently uses that
-decoder only to clone the immutable bootstrap seed into an isolated scenario
-project. Before legacy decoding is removed, replace that fixture step with an
-explicit current-document seed builder (or deliberately extend the decoder's
-compatibility window). It is removed only after inversion coverage, browser
-history proof, fixture migration, and deployment smoke tests pass. A command
-that cannot meet the round-trip law needs a narrow, documented history
-operation; generic document snapshots may not return as an untested fallback.
+`command-history.ts` now derives reverse-order inverse batches and Studio's
+`DraftSession` sends those batches for undo/redo. Scoped history commands
+preserve exact deleted widgets, geometry, page layout, and type-specific style
+without reintroducing a whole-document history snapshot. Unit proof covers
+every authored command family plus mixed batches and current Studio session
+traffic never emits `restore-document`.
+
+The App still decodes `restore-document` for the documented compatibility
+release while the current Phase 0 browser fixture uses it to clone the
+immutable bootstrap seed into an isolated project. Before removing legacy
+decoding, replace that fixture step with an explicit current-document seed
+builder (or deliberately extend the compatibility window), then run browser
+history proof and a deployment smoke test. A command that cannot meet the
+round-trip law needs a narrow, documented history operation; generic document
+snapshots may not return as an untested fallback.

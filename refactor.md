@@ -1,8 +1,9 @@
 # SteadyMag Studio refactor plan
 
-**Status:** Phase 0 implementation and verification are complete on `develop`
-as of 2026-08-27. This commit records its durable evidence; an independent
-review remains required before Phase 1 begins. Later phases remain planned only.
+**Status:** Phases 0, 1, and 2 are implemented and locally verified on
+`develop` as of 2026-08-27. The Phase 1 legacy `restore-document` decoder is
+intentionally retained for its documented compatibility window; Phases 3–8
+remain planned only.
 
 This is an implementation plan, not a claim that the target architecture
 already exists. `developer-docs/` remains the contract for current behaviour;
@@ -356,6 +357,27 @@ contract. No database migration is involved.
   recover exactly as documented.
 - No command schema is manually duplicated in the App.
 
+**Phase outcome — 2026-08-27 (implementation and verification complete)**
+
+- Added `command-schema.ts` as the model-owned TypeBox command contract and
+  made the App import its command batch schema while retaining only the HTTP
+  expected-version envelope. The former App-local command union is deleted.
+- Added `deriveInverseCommandBatch()` and narrow history operations for exact
+  widget restoration, geometry, page-layout, and widget-style restoration.
+  Deleted-widget round trips preserve their authored array position without
+  asking the normal new-widget path to normalize legacy text styling.
+- Replaced Studio's snapshot writer with forward/inverse batch undo/redo.
+  The new history tests cover every authored command family, mixed-batch
+  reverse ordering, schema rejection, and the absence of `restore-document`
+  in current session traffic. Layer reorder inversion restores exact geometry
+  and sparse Mobile override data rather than merely reconstructing visual
+  order. Scoped state restores also preserve legal explicit `locked: false`
+  and explicitly present Mobile visibility overrides. Existing model and App
+  tests retain direct-model semantic validation and legacy-decoder coverage.
+- The compatibility decoder remains deliberately unremoved: E2E project setup
+  still clones its fixture through it. Removal is a later release task after
+  that fixture and deployment smoke proof migrate.
+
 ### Phase 2 — DraftSession and Studio state invariants
 
 **Implementation plan**
@@ -416,6 +438,29 @@ state or persistence paths.
   not deselect Canvas widgets.
 - Draft writes remain ordered under rapid gestures; Preview cannot open while a
   draft write is pending.
+
+**Phase outcome — 2026-08-27 (implementation and verification complete)**
+
+- Extracted `apps/studio/src/draft-session.ts`; it now solely owns draft load
+  generation, assets, one FIFO command writer per active generation, conflict
+  reload, stale queued-intent cancellation, and inverse-command undo/redo.
+  An uncancellable stale write cannot delay a newly loaded project's save or
+  Preview availability. The old Studio queue, history refs, and
+  document-snapshot restore writer are deleted.
+- Added named exclusive operation tracking for authentication, session,
+  asset-upload, and publishing alongside the session's loading/saving state.
+  Preview remains blocked for pending writes.
+- Replaced split selection IDs with `CanvasSelection`, guaranteeing a primary
+  widget is selected or null. Project-route resets now explicitly clear all
+  project-scoped panels, selected items, media choices, device/Preview state,
+  and unsaved page fields before another draft is accepted.
+- Added unit coverage for ordered expected versions, inverse undo/redo and
+  redo branching, conflict recovery with stale queued-command cancellation,
+  old-route and same-project-reload result isolation, invalid local inverse
+  rejection, transport project-ID validation, and selection normalization.
+  `pnpm test:unit` passes 96 tests and `pnpm test:e2e` passes 17 browser
+  scenarios. The deployment compatibility-removal gate is tracked above rather
+  than being treated as done.
 
 ### Phase 3 — Canvas decomposition without behavior change
 

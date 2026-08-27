@@ -1,17 +1,23 @@
-import { getFont, type FontId } from "@steadymag/font-catalog";
+import { getFont } from "@steadymag/font-catalog";
+import { Value } from "@sinclair/typebox/value";
 
+import {
+  ProjectCommandSchema,
+  type CanonicalProjectCommand,
+  type LegacyRestoreDocumentCommand,
+  type PictureStylePatch,
+  type ProjectCommand,
+  type ShapeStylePatch,
+  type TextStylePatch
+} from "./command-schema.js";
 import { projectColorLibrarySlotCount } from "./types.js";
 import type {
-  Geometry,
-  LayoutName,
   PageBackground,
   Page,
-  PageGuides,
   PictureWidget,
   ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
-  TextColorRange,
   TextWidget,
   Widget
 } from "./types.js";
@@ -26,198 +32,27 @@ export {
   type EditableGeometryToggleProperty,
   type GeometryPatch
 } from "./geometry.js";
+export type {
+  CanonicalProjectCommand,
+  LegacyRestoreDocumentCommand,
+  PictureStylePatch,
+  ProjectCommand,
+  ShapeStylePatch,
+  TextStylePatch
+} from "./command-schema.js";
 
-export interface SetTextCommand {
-  kind: "set-text";
-  pageId: string;
-  widgetId: string;
-  text: string;
-  /** Replaces the optional inline colour overrides alongside the edited text. */
-  colorRanges?: TextColorRange[];
-}
-
-export interface CreateWidgetCommand {
-  kind: "create-widget";
-  pageId: string;
-  widget: Widget;
-}
-
-/** Removes one authored widget from a page without affecting any other widget. */
-export interface DeleteWidgetCommand {
-  kind: "delete-widget";
-  pageId: string;
-  widgetId: string;
-}
-
-/**
- * Replaces the complete visual stack for one page/layout. IDs are ordered from
- * front (highest z-index) to back (lowest z-index), which lets the operation
- * remain atomic and prevents duplicate/ambiguous z-index values.
- */
-export interface ReorderWidgetsCommand {
-  kind: "reorder-widgets";
-  pageId: string;
-  layout: LayoutName;
-  widgetIds: string[];
-}
-
-/** Sets one widget's visible state for the selected layout. */
-export interface SetWidgetVisibilityCommand {
-  kind: "set-widget-visibility";
-  pageId: string;
-  widgetId: string;
-  layout: LayoutName;
-  visible: boolean;
-}
-
-/** Locks only direct Canvas movement for a widget; all other editing remains available. */
-export interface SetWidgetLockedCommand {
-  kind: "set-widget-locked";
-  pageId: string;
-  widgetId: string;
-  locked: boolean;
-}
-
-/** Adds a blank authored page to the end of the project's ordered page list. */
-export interface CreatePageCommand {
-  kind: "create-page";
-  page: Page;
-}
-
-/** Changes the editor-facing label and published path of one page. */
-export interface SetPageDetailsCommand {
-  kind: "set-page-details";
-  pageId: string;
-  title: string;
-  slug: string;
-}
-
-/** Copies a page immediately after its source while assigning fresh stable IDs. */
-export interface DuplicatePageCommand {
-  kind: "duplicate-page";
-  pageId: string;
-  newPageId: string;
-  newWidgetIds: Record<string, string>;
-}
-
-/** Removes a page. The document model always retains at least one page. */
-export interface DeletePageCommand {
-  kind: "delete-page";
-  pageId: string;
-}
-
-/** Replaces the page order using the complete, existing set of page IDs. */
-export interface ReorderPagesCommand {
-  kind: "reorder-pages";
-  pageIds: string[];
-}
-
-export interface TextStylePatch {
-  type: "text";
-  fontId?: FontId;
-  fontWeight?: number;
-  fontSize?: number;
-  lineHeight?: number;
-  letterSpacing?: number;
-  color?: string;
-  textAlign?: "left" | "center" | "right" | "justify";
-  sizing?: "auto" | "fixed";
-  verticalAlign?: "top" | "bottom";
-  tag?: TextWidget["content"]["tag"];
-}
-
-export interface ShapeStylePatch {
-  type: "shape";
-  fill?: string;
-  borderRadius?: number;
-  shape?: ShapeWidget["content"]["shape"];
-}
-
-export interface PictureStylePatch {
-  type: "picture";
-  objectFit?: PictureWidget["style"]["objectFit"];
-  focalPoint?: PictureWidget["style"]["focalPoint"];
-}
-
-export interface SetWidgetStyleCommand {
-  kind: "set-widget-style";
-  pageId: string;
-  widgetId: string;
-  patch: TextStylePatch | ShapeStylePatch | PictureStylePatch;
-}
-
-export interface SetPictureContentCommand {
-  kind: "set-picture-content";
-  pageId: string;
-  widgetId: string;
-  assetVersionId?: string;
-  alt?: string;
-  decorative?: boolean;
-}
-
-export interface SetGeometryCommand {
-  kind: "set-geometry";
-  pageId: string;
-  widgetId: string;
-  layout: LayoutName;
-  patch: GeometryPatch;
-}
-
-export interface SetPageBackgroundCommand {
-  kind: "set-page-background";
-  pageId: string;
-  background: PageBackground;
-}
-
-export interface SetPageLayoutCommand {
-  kind: "set-page-layout";
-  pageId: string;
-  layout: LayoutName;
-  patch: { width?: number; minHeight?: number };
-}
-
-export interface SetPageGuidesCommand {
-  kind: "set-page-guides";
-  pageId: string;
-  patch: Partial<PageGuides>;
-}
-
-/** Updates the ordered, project-shared palette slots used by editor controls. */
-export interface SetProjectColorLibraryCommand {
-  kind: "set-project-color-library";
-  colorLibrary: ProjectColorLibrary;
-}
-
-/**
- * Restores a previously validated snapshot of this same project document.
- * Studio uses it for local undo/redo; the normal command/version boundary
- * still owns persistence and conflict detection.
- */
-export interface RestoreDocumentCommand {
-  kind: "restore-document";
-  document: ProjectDocument;
-}
-
-export type ProjectCommand =
-  | CreateWidgetCommand
-  | DeleteWidgetCommand
-  | ReorderWidgetsCommand
-  | SetWidgetVisibilityCommand
-  | SetWidgetLockedCommand
-  | CreatePageCommand
-  | SetPageDetailsCommand
-  | DuplicatePageCommand
-  | DeletePageCommand
-  | ReorderPagesCommand
-  | SetTextCommand
-  | SetWidgetStyleCommand
-  | SetPictureContentCommand
-  | SetGeometryCommand
-  | SetPageBackgroundCommand
-  | SetPageLayoutCommand
-  | SetPageGuidesCommand
-  | SetProjectColorLibraryCommand
-  | RestoreDocumentCommand;
+type CreateWidgetCommand = Extract<ProjectCommand, { kind: "create-widget" }>;
+type ReorderWidgetsCommand = Extract<ProjectCommand, { kind: "reorder-widgets" }>;
+type ReorderPagesCommand = Extract<ProjectCommand, { kind: "reorder-pages" }>;
+type CreatePageCommand = Extract<ProjectCommand, { kind: "create-page" }>;
+type SetPageDetailsCommand = Extract<ProjectCommand, { kind: "set-page-details" }>;
+type DuplicatePageCommand = Extract<ProjectCommand, { kind: "duplicate-page" }>;
+type SetPageLayoutCommand = Extract<ProjectCommand, { kind: "set-page-layout" }>;
+type SetPageGuidesCommand = Extract<ProjectCommand, { kind: "set-page-guides" }>;
+type SetWidgetStyleCommand = Extract<ProjectCommand, { kind: "set-widget-style" }>;
+type SetPictureContentCommand = Extract<ProjectCommand, { kind: "set-picture-content" }>;
+type SetGeometryCommand = Extract<ProjectCommand, { kind: "set-geometry" }>;
+type RestoreDocumentCommand = LegacyRestoreDocumentCommand;
 
 export const applyCommands = (
   source: ProjectDocument,
@@ -277,13 +112,31 @@ export const applyCommands = (
       applyPageGuidesCommand(page, command);
       continue;
     }
+    if (command.kind === "restore-page-layout") {
+      applyRestorePageLayoutCommand(page, command);
+      continue;
+    }
     if (command.kind === "create-widget") {
       if (page.widgets.some((candidate) => candidate.id === command.widget.id)) {
         throw new DocumentValidationError(`Duplicate widget id on page ${page.id}: ${command.widget.id}`);
       }
       const widget = structuredClone(command.widget);
       validateCreatedWidget(widget);
-      page.widgets.push(widget);
+      const index = command.index ?? page.widgets.length;
+      if (!Number.isInteger(index) || index < 0 || index > page.widgets.length) {
+        throw new DocumentValidationError("Widget insertion index is outside the widget list");
+      }
+      page.widgets.splice(index, 0, widget);
+      continue;
+    }
+    if (command.kind === "restore-widget") {
+      if (page.widgets.some((candidate) => candidate.id === command.widget.id)) {
+        throw new DocumentValidationError(`Duplicate widget id on page ${page.id}: ${command.widget.id}`);
+      }
+      if (command.index < 0 || command.index > page.widgets.length) {
+        throw new DocumentValidationError("Widget restoration index is outside the widget list");
+      }
+      page.widgets.splice(command.index, 0, structuredClone(command.widget));
       continue;
     }
     if (command.kind === "reorder-widgets") {
@@ -311,6 +164,27 @@ export const applyCommands = (
       } else {
         applyMobileVisibility(widget, command.visible);
       }
+      continue;
+    }
+
+    if (command.kind === "restore-geometry") {
+      applyRestoreGeometryCommand(widget, command);
+      continue;
+    }
+
+    if (command.kind === "restore-widget-style") {
+      applyRestoreWidgetStyleCommand(widget, command);
+      continue;
+    }
+
+    if (command.kind === "restore-widget-visibility") {
+      applyRestoreWidgetVisibilityCommand(widget, command);
+      continue;
+    }
+
+    if (command.kind === "restore-widget-locked") {
+      if (command.locked === null) delete widget.locked;
+      else widget.locked = command.locked;
       continue;
     }
 
@@ -358,8 +232,16 @@ export const applyCommands = (
   }
 
   validateProjectDocument(document);
+  validateFontReferences(document);
   return document;
 };
+
+/** Validates direct model callers with the same TypeBox union used by Fastify. */
+export function assertProjectCommand(command: unknown): asserts command is ProjectCommand {
+  if (Value.Check(ProjectCommandSchema, command)) return;
+  const firstError = [...Value.Errors(ProjectCommandSchema, command)][0];
+  throw new DocumentValidationError(`Invalid project command${firstError ? ` at ${firstError.path || "/"}` : ""}`);
+}
 
 const applyRestoreDocumentCommand = (
   current: ProjectDocument,
@@ -381,7 +263,11 @@ const applyCreatePageCommand = (document: ProjectDocument, command: CreatePageCo
     throw new DocumentValidationError(`Duplicate page slug: ${command.page.slug}`);
   }
   assertPageWidgetIds(command.page);
-  document.pages.push(structuredClone(command.page));
+  const index = command.index ?? document.pages.length;
+  if (!Number.isInteger(index) || index < 0 || index > document.pages.length) {
+    throw new DocumentValidationError("Page insertion index is outside the page list");
+  }
+  document.pages.splice(index, 0, structuredClone(command.page));
 };
 
 const applyPageDetailsCommand = (
@@ -590,9 +476,87 @@ const applyPageLayoutCommand = (page: ProjectDocument["pages"][number], command:
   }
 };
 
+const applyRestorePageLayoutCommand = (
+  page: ProjectDocument["pages"][number],
+  command: Extract<ProjectCommand, { kind: "restore-page-layout" }>
+): void => {
+  if (command.layout === "desktop") {
+    page.canvas = structuredClone(command.canvas);
+    return;
+  }
+  if (command.mobileCanvasOverride === null) {
+    delete page.mobileCanvasOverride;
+    return;
+  }
+  page.mobileCanvasOverride = structuredClone(command.mobileCanvasOverride);
+};
+
 const applyPageGuidesCommand = (page: ProjectDocument["pages"][number], command: SetPageGuidesCommand): void => {
   if (Object.keys(command.patch).length === 0) throw new DocumentValidationError("Page guide commands require at least one setting");
   page.guides = { ...page.guides, ...command.patch };
+};
+
+const applyRestoreGeometryCommand = (
+  widget: Widget,
+  command: Extract<ProjectCommand, { kind: "restore-geometry" }>
+): void => {
+  if (command.layout === "desktop") {
+    widget.geometry = structuredClone(command.geometry);
+    return;
+  }
+  if (command.mobileOverride === null) {
+    const { mobile: _mobile, ...remaining } = widget.layoutOverrides;
+    widget.layoutOverrides = remaining;
+    return;
+  }
+  widget.layoutOverrides.mobile = structuredClone(command.mobileOverride);
+};
+
+const applyRestoreWidgetStyleCommand = (
+  widget: Widget,
+  command: Extract<ProjectCommand, { kind: "restore-widget-style" }>
+): void => {
+  if (widget.type !== command.restore.type) {
+    throw new DocumentValidationError("Widget style restore type does not match the widget");
+  }
+  if (command.restore.type === "text" && widget.type === "text") {
+    widget.style = structuredClone(command.restore.style);
+    widget.content.tag = command.restore.tag;
+    return;
+  }
+  if (command.restore.type === "shape" && widget.type === "shape") {
+    widget.style = structuredClone(command.restore.style);
+    widget.content.shape = command.restore.shape;
+    return;
+  }
+  if (command.restore.type === "picture" && widget.type === "picture") {
+    widget.style = structuredClone(command.restore.style);
+  }
+};
+
+const applyRestoreWidgetVisibilityCommand = (
+  widget: Widget,
+  command: Extract<ProjectCommand, { kind: "restore-widget-visibility" }>
+): void => {
+  if (command.layout === "desktop") {
+    widget.visible = command.visible;
+    return;
+  }
+
+  if (command.mobileVisible !== null) {
+    widget.layoutOverrides.mobile = { ...widget.layoutOverrides.mobile, visible: command.mobileVisible };
+    return;
+  }
+
+  const mobile = widget.layoutOverrides.mobile;
+  if (!mobile || mobile.visible === undefined) return;
+  const { visible: _visible, ...withoutVisible } = mobile;
+  if (Object.keys(withoutVisible).length > 0) {
+    widget.layoutOverrides.mobile = withoutVisible;
+    return;
+  }
+  const { mobile: _mobile, ...remainingOverrides } = widget.layoutOverrides;
+  widget.layoutOverrides = remainingOverrides;
 };
 
 const applyStyleCommand = (widget: Widget, command: SetWidgetStyleCommand): void => {

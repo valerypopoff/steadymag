@@ -53,6 +53,13 @@ palette order across reloads.
 
 ## Commands
 
+`command-schema.ts` is the single TypeBox source for the wire command union.
+It exports `ProjectCommandSchema`, the schema-derived `ProjectCommand` type,
+and `ProjectCommandBatchSchema`. The App owns only the
+`expectedVersion` HTTP envelope around that batch. `assertProjectCommand()` is
+available for boundary adapters; `applyCommands()` retains its command-specific
+semantic validation and error messages for direct model callers.
+
 Commands are discriminated unions applied by `applyCommands()`. Important
 families are:
 
@@ -62,9 +69,10 @@ families are:
 | `set-widget-visibility`, `set-widget-locked` | active-layout visibility and widget-level movement lock |
 | `set-widget-style`, `set-picture-content`, `set-geometry` | compatible styling, Picture metadata/source, base/mobile geometry |
 | `create-page`, `set-page-details`, `duplicate-page`, `delete-page`, `reorder-pages` | flat page lifecycle |
-| `set-page-background`, `set-page-layout`, `set-guides` | canvas/background/guides changes |
+| `set-page-background`, `set-page-layout`, `set-page-guides` | canvas/background/guides changes |
 | `set-project-color-library` | exact 22-slot shared palette mutation |
-| `restore-document` | version-checked replacement with a validated snapshot of the same project document |
+| `restore-widget`, `restore-geometry`, `restore-page-layout`, `restore-widget-style`, `restore-widget-visibility`, `restore-widget-locked` | internal, scoped inverse operations used only by command history |
+| `restore-document` | legacy compatibility decoder; current Studio must not emit it |
 
 `set-geometry` has page/layout routing and only accepts meaningful editable
 patches. Desktop writes base geometry; Mobile writes sparse overrides. `set-text`
@@ -85,11 +93,32 @@ flag; omitted means unlocked for existing documents. Lock is intentionally not
 a general edit prohibition: it only blocks direct Canvas movement and Alt-drag
 duplication.
 
-`restore-document` is the persistence primitive for Studio's session-local
-undo/redo. It accepts a complete, schema-valid snapshot only when its document
-ID matches the current draft. It still flows through the ordinary expected
-draft-version check, asset-manifest validation, and no-op detection; it is not
-a bypass around the typed command service.
+`deriveInverseCommandBatch(source, commands)` produces a completed gesture's
+forward batch and reverse-order inverse batch. Each inverse is captured from
+the document immediately before its corresponding forward command. The law is
+`applyCommands(applyCommands(source, forward), inverse) === source` after
+normalization. Deletion inverses preserve the exact widget array position;
+`restore-widget` exists because a new Text widget is deliberately normalized
+against the local font catalogue, whereas restoring an existing widget must be
+byte-for-byte faithful to its authored state. A layer reorder restores each
+widget's prior geometry/override rather than replaying the prior visual order:
+reordering intentionally normalizes z-indexes, so visual order alone cannot
+recover arbitrary authored z-index values or an explicitly present Mobile
+override.
+
+Visibility and lock history preserve representation as well as behavior:
+`restore-widget-visibility` keeps an explicitly present Mobile `visible` value
+when one exists, and `restore-widget-locked` distinguishes an omitted unlocked
+state from an explicit `locked: false`. This lets legal older documents
+round-trip exactly without widening an inverse into a document snapshot.
+
+`restore-document` remains accepted only for the announced one-release cached
+Studio compatibility window. It accepts a complete, schema-valid snapshot only
+when its document ID matches the current draft and still passes ordinary
+expected-version and asset validation. New feature code must define a scoped
+inverse instead of adding another snapshot writer. Remove the decoder only
+after a deployed current Studio, the isolated E2E fixture, and a deployment
+smoke test no longer send it.
 
 The HTTP boundary validates the full command before calling the service, and
 the service applies it to the current versioned draft. A no-op result does not
@@ -130,7 +159,9 @@ SQL migration; create a new numbered migration and journal entry.
 ## Key source files
 
 - types and validation: `packages/document-model/src/types.ts`
+- shared command schemas: `packages/document-model/src/command-schema.ts`
 - command application: `packages/document-model/src/commands.ts`
+- inverse command batches: `packages/document-model/src/command-history.ts`
 - migration: `packages/document-model/src/migration.ts`
 - page resolution: `packages/document-model/src/resolve-page.ts`
 - geometry: `packages/document-model/src/geometry.ts`

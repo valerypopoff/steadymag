@@ -10,15 +10,9 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 
 import {
   DocumentValidationError,
-  PageBackgroundSchema,
-  PageGuidesSchema,
-  PageSchema,
-  ProjectColorLibrarySchema,
-  ProjectDocumentSchema,
-  TextColorRangeSchema,
-  type LayoutName,
+  ProjectCommandBatchSchema,
   type ProjectCommand,
-  WidgetSchema
+  type LayoutName
 } from "@steadymag/document-model";
 import { fontCatalog } from "@steadymag/font-catalog";
 import { renderViewerDocument } from "@steadymag/renderer";
@@ -53,173 +47,9 @@ const CreateProjectBody = Type.Object({
 });
 const CreateCollectionBody = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }) });
 const MoveProjectBody = Type.Object({ collectionId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]) });
-const GeometryPatch = Type.Partial(Type.Object({
-  x: Type.Number(),
-  y: Type.Number(),
-  width: Type.Number({ minimum: 1 }),
-  height: Type.Number({ minimum: 1 }),
-  rotation: Type.Number(),
-  flipX: Type.Boolean(),
-  flipY: Type.Boolean()
-}), { minProperties: 1 });
-const SetTextCommandBody = Type.Object({
-  kind: Type.Literal("set-text"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  text: Type.String(),
-  colorRanges: Type.Optional(Type.Array(TextColorRangeSchema))
-});
-const CreateWidgetCommandBody = Type.Object({
-  kind: Type.Literal("create-widget"),
-  pageId: Type.String({ minLength: 1 }),
-  widget: WidgetSchema
-});
-const DeleteWidgetCommandBody = Type.Object({
-  kind: Type.Literal("delete-widget"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 })
-});
-const ReorderWidgetsCommandBody = Type.Object({
-  kind: Type.Literal("reorder-widgets"),
-  pageId: Type.String({ minLength: 1 }),
-  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
-  widgetIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })
-});
-const SetWidgetVisibilityCommandBody = Type.Object({
-  kind: Type.Literal("set-widget-visibility"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
-  visible: Type.Boolean()
-});
-const SetWidgetLockedCommandBody = Type.Object({
-  kind: Type.Literal("set-widget-locked"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  locked: Type.Boolean()
-});
-const CreatePageCommandBody = Type.Object({
-  kind: Type.Literal("create-page"),
-  page: PageSchema
-});
-const SetPageDetailsCommandBody = Type.Object({
-  kind: Type.Literal("set-page-details"),
-  pageId: Type.String({ minLength: 1 }),
-  title: Type.String({ minLength: 1 }),
-  slug: Type.String({ minLength: 1, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" })
-});
-const DuplicatePageCommandBody = Type.Object({
-  kind: Type.Literal("duplicate-page"),
-  pageId: Type.String({ minLength: 1 }),
-  newPageId: Type.String({ minLength: 1 }),
-  newWidgetIds: Type.Record(Type.String({ minLength: 1 }), Type.String({ minLength: 1 }))
-});
-const DeletePageCommandBody = Type.Object({
-  kind: Type.Literal("delete-page"),
-  pageId: Type.String({ minLength: 1 })
-});
-const ReorderPagesCommandBody = Type.Object({
-  kind: Type.Literal("reorder-pages"),
-  pageIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })
-});
-const TextStylePatchBody = Type.Object({
-  type: Type.Literal("text"),
-  fontId: Type.Optional(Type.String({ minLength: 1 })),
-  fontWeight: Type.Optional(Type.Integer({ minimum: 100, maximum: 900 })),
-  fontSize: Type.Optional(Type.Number({ minimum: 1 })),
-  lineHeight: Type.Optional(Type.Number({ minimum: 0.5 })),
-  letterSpacing: Type.Optional(Type.Number()),
-  color: Type.Optional(Type.String({ minLength: 1 })),
-  textAlign: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("center"), Type.Literal("right"), Type.Literal("justify")])),
-  sizing: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("fixed")])),
-  verticalAlign: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")])),
-  tag: Type.Optional(Type.Union([Type.Literal("h1"), Type.Literal("h2"), Type.Literal("p")]))
-}, { minProperties: 2 });
-const ShapeStylePatchBody = Type.Object({
-  type: Type.Literal("shape"),
-  fill: Type.Optional(Type.String({ minLength: 1 })),
-  borderRadius: Type.Optional(Type.Number({ minimum: 0 })),
-  shape: Type.Optional(Type.Union([Type.Literal("rectangle"), Type.Literal("ellipse")]))
-}, { minProperties: 2 });
-const PictureStylePatchBody = Type.Object({
-  type: Type.Literal("picture"),
-  objectFit: Type.Optional(Type.Union([Type.Literal("cover"), Type.Literal("contain")])),
-  focalPoint: Type.Optional(Type.Object({
-    x: Type.Number({ minimum: 0, maximum: 1 }),
-    y: Type.Number({ minimum: 0, maximum: 1 })
-  }))
-}, { minProperties: 2 });
-const SetWidgetStyleCommandBody = Type.Object({
-  kind: Type.Literal("set-widget-style"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  patch: Type.Union([TextStylePatchBody, ShapeStylePatchBody, PictureStylePatchBody])
-});
-const SetPictureContentCommandBody = Type.Object({
-  kind: Type.Literal("set-picture-content"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  assetVersionId: Type.Optional(Type.String({ minLength: 1 })),
-  alt: Type.Optional(Type.String()),
-  decorative: Type.Optional(Type.Boolean())
-}, { minProperties: 4 });
-const SetGeometryCommandBody = Type.Object({
-  kind: Type.Literal("set-geometry"),
-  pageId: Type.String({ minLength: 1 }),
-  widgetId: Type.String({ minLength: 1 }),
-  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
-  patch: GeometryPatch
-});
-const SetPageBackgroundCommandBody = Type.Object({
-  kind: Type.Literal("set-page-background"),
-  pageId: Type.String({ minLength: 1 }),
-  background: PageBackgroundSchema
-});
-const SetPageLayoutCommandBody = Type.Object({
-  kind: Type.Literal("set-page-layout"),
-  pageId: Type.String({ minLength: 1 }),
-  layout: Type.Union([Type.Literal("desktop"), Type.Literal("mobile")]),
-  patch: Type.Partial(Type.Object({
-    width: Type.Number({ minimum: 240 }),
-    minHeight: Type.Number({ minimum: 240 })
-  }), { minProperties: 1 })
-});
-const SetPageGuidesCommandBody = Type.Object({
-  kind: Type.Literal("set-page-guides"),
-  pageId: Type.String({ minLength: 1 }),
-  patch: Type.Partial(PageGuidesSchema, { minProperties: 1 })
-});
-const SetProjectColorLibraryCommandBody = Type.Object({
-  kind: Type.Literal("set-project-color-library"),
-  colorLibrary: ProjectColorLibrarySchema
-});
-const RestoreDocumentCommandBody = Type.Object({
-  kind: Type.Literal("restore-document"),
-  document: ProjectDocumentSchema
-});
 const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
-  commands: Type.Array(Type.Union([
-    CreateWidgetCommandBody,
-    DeleteWidgetCommandBody,
-    ReorderWidgetsCommandBody,
-    SetWidgetVisibilityCommandBody,
-    SetWidgetLockedCommandBody,
-    CreatePageCommandBody,
-    SetPageDetailsCommandBody,
-    DuplicatePageCommandBody,
-    DeletePageCommandBody,
-    ReorderPagesCommandBody,
-    SetTextCommandBody,
-    SetWidgetStyleCommandBody,
-    SetPictureContentCommandBody,
-    SetGeometryCommandBody,
-    SetPageBackgroundCommandBody,
-    SetPageLayoutCommandBody,
-    SetPageGuidesCommandBody,
-    SetProjectColorLibraryCommandBody,
-    RestoreDocumentCommandBody
-  ]), { minItems: 1 })
+  commands: ProjectCommandBatchSchema
 });
 const PublishBody = Type.Object({ expectedVersion: Type.Integer({ minimum: 0 }) });
 

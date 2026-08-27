@@ -3,6 +3,12 @@ import { addWidget, signIn } from "./support/studio.js";
 
 test("editor history undoes and redoes durable Canvas edits with Control or Command", async ({ page, project }) => {
   await signIn(page, project);
+  const commandKinds: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "POST" || !/\/api\/projects\/[^/]+\/commands$/.test(new URL(request.url()).pathname)) return;
+    const payload = request.postDataJSON() as { commands?: { kind?: unknown }[] };
+    commandKinds.push(...(payload.commands ?? []).flatMap((command) => typeof command.kind === "string" ? [command.kind] : []));
+  });
 
   const pagesButton = page.getByRole("button", { name: "Pages", exact: true });
   if (await pagesButton.getAttribute("aria-pressed") !== "true") await pagesButton.click();
@@ -32,4 +38,5 @@ test("editor history undoes and redoes durable Canvas edits with Control or Comm
   await page.keyboard.press(`${primaryModifier}+Shift+z`);
   await expect(page.locator("[data-canvas-widget-id]")).toHaveCount(1);
   await expect(page.getByRole("status")).not.toContainText("Redid the draft edit.");
+  expect(commandKinds).not.toContain("restore-document");
 });

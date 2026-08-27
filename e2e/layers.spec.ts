@@ -3,6 +3,7 @@ import { addWidget, canvasWidgetIds, drag, dragLayerRow, signIn } from "./suppor
 
 test("Layers displays authored text and persists a drag-reordered visual stack", async ({ page, project }) => {
   const layerText = `Layer label ${Date.now()} ${"with a deliberately long authored label ".repeat(8)}`;
+  const layerLabel = layerText.trim();
   await signIn(page, project);
 
   const idsBeforeFirstText = await canvasWidgetIds(page);
@@ -32,14 +33,14 @@ test("Layers displays authored text and persists a drag-reordered visual stack",
   await expect(firstLayer).toContainText(layerText);
   await expect(firstLayer.locator(".layer-icon.text-symbol")).toHaveText("T");
   await expect(firstLayer.locator(".layer-icon.text-symbol")).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  const firstLayerLabel = firstLayer.getByTitle(layerText.trim());
+  const firstLayerLabel = firstLayer.getByTitle(layerLabel);
   await expect(firstLayerLabel).toBeVisible();
   await expect(firstLayerLabel).toHaveCSS("overflow", "hidden");
   await expect(firstLayerLabel).toHaveCSS("text-overflow", "clip");
   await expect.poll(() => firstLayerLabel.evaluate((element) => getComputedStyle(element, "::after").backgroundImage)).toContain("linear-gradient");
   await expect(firstLayer).toHaveClass(/is-selected/);
   await expect(secondLayer).toHaveClass(/is-selected/);
-  await expect(firstLayer.getByRole("button", { name: `Layer: ${layerText}` })).toHaveAttribute("aria-pressed", "true");
+  await expect(firstLayer.getByRole("button", { name: `Layer: ${layerLabel}` })).toHaveAttribute("aria-pressed", "true");
 
   await page.locator(".canvas-editor-overlay").click({ position: { x: 2, y: 2 } });
   // A blank-canvas click closes transient panels. Reopen Layers before testing
@@ -80,13 +81,13 @@ test("Layers displays authored text and persists a drag-reordered visual stack",
 
   await firstLayer.hover();
   await expect(firstLayer).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await firstLayer.getByRole("button", { name: `Hide ${layerText}` }).click();
+  await firstLayer.getByRole("button", { name: `Hide ${layerLabel}` }).click();
   await expect(page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${firstId}"]`)).toHaveCount(0);
   await firstLayer.hover();
-  await firstLayer.getByRole("button", { name: `Show ${layerText}` }).click();
+  await firstLayer.getByRole("button", { name: `Show ${layerLabel}` }).click();
   await expect(page.locator(`.canvas-editor-stage .sm-text[data-widget-id="${firstId}"]`)).toHaveCount(1);
   await firstLayer.hover();
-  const lockLayer = firstLayer.getByRole("button", { name: `Lock ${layerText}` });
+  const lockLayer = firstLayer.getByRole("button", { name: `Lock ${layerLabel}` });
   await lockLayer.click();
   await expect(lockLayer).toHaveAttribute("aria-pressed", "true");
 
@@ -96,7 +97,7 @@ test("Layers displays authored text and persists a drag-reordered visual stack",
   await expect(page.locator('aside[aria-label="Layers"] .layer-panel-row').first()).toHaveAttribute("data-layer-id", secondId!);
   const reloadedFirstLayer = page.locator(`aside[aria-label="Layers"] [data-layer-id="${firstId}"]`);
   await reloadedFirstLayer.hover();
-  await expect(reloadedFirstLayer.getByRole("button", { name: `Unlock ${layerText}` })).toHaveAttribute("aria-pressed", "true");
+  await expect(reloadedFirstLayer.getByRole("button", { name: `Unlock ${layerLabel}` })).toHaveAttribute("aria-pressed", "true");
 
   const lockedTarget = page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${firstId}"]`);
   await lockedTarget.click();

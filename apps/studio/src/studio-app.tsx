@@ -3,6 +3,7 @@ import { type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent
 import type {
   AssetRenderContext,
   Canvas,
+  CanonicalProjectCommand,
   EditableGeometryProperty,
   Geometry,
   GeometryPatch,
@@ -11,7 +12,6 @@ import type {
   PageGuides,
   PictureWidget,
   PictureStylePatch,
-  ProjectCommand,
   ProjectColorLibrary,
   ProjectDocument,
   ShapeWidget,
@@ -28,8 +28,10 @@ import { fontCatalog, getFont } from "@steadymag/font-catalog";
 import { textEditorOffsetBefore } from "@steadymag/renderer";
 
 import { CanvasEditor } from "./canvas-editor.js";
+import { emptyCanvasSelection, normalizeCanvasSelection, selectionWithoutWidget, type CanvasSelection } from "./canvas-selection.js";
 import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
+import { DraftSession, type DraftSessionSnapshot } from "./draft-session.js";
 import { matchesLetterShortcut } from "./editor-shortcuts.js";
 import { SystemScreen } from "./system-screen.js";
 
@@ -56,6 +58,7 @@ type TextControl = "edit-menu" | "typography" | "edit-align" | "text-color" | "a
 type EditorPanel = "pages" | "devices" | "layers" | "widgets" | "background" | "guides" | "settings" | "inspector" | null;
 type EditorDockIconName = "pages" | "devices" | "layers" | "widgets";
 type EditorUtilityDockIconName = "guides" | "settings";
+type StudioOperation = "asset-upload" | "authentication" | "publishing" | "session";
 
 interface ImageAsset {
   kind: "image";
@@ -91,11 +94,6 @@ interface LayerPointerDrag {
   startY: number;
 }
 
-interface DraftHistoryEntry {
-  after: ProjectDocument;
-  before: ProjectDocument;
-}
-
 interface PreviewOptions {
   buttonsOnTop: boolean;
   customCursor: boolean;
@@ -124,8 +122,6 @@ const initialPreviewOptions = (): PreviewOptions => ({
 // compact rows, leaving the larger slots available for deliberate promotion.
 const projectColorLibrarySmallSlots = Array.from({ length: 14 }, (_, index) => index);
 const projectColorLibraryLargeSlots = Array.from({ length: 8 }, (_, index) => index + projectColorLibrarySmallSlots.length);
-const draftHistoryLimit = 100;
-
 // Contextual controls belong to the current selection. A pointer-down on any
 // selected widget (or its selection frame) continues the same edit instead of
 // being treated as an outside click that dismisses its settings panel.
@@ -219,8 +215,9 @@ export const StudioApp = () => {
   const [videoLibrary, setVideoLibrary] = useState<VideoAsset[]>([]);
   const [layout, setLayout] = useState<LayoutName>("desktop");
   const [pageId, setPageId] = useState<string | null>(null);
-  const [widgetId, setWidgetId] = useState<string | null>(null);
-  const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
+  const [selection, setSelection] = useState<CanvasSelection>(emptyCanvasSelection);
+  const widgetId = selection.primaryWidgetId;
+  const selectedWidgetIds = selection.widgetIds;
   const [revealWidgetId, setRevealWidgetId] = useState<string | null>(null);
   const [textControl, setTextControl] = useState<TextControl>(null);
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>("canvas");
@@ -237,16 +234,28 @@ export const StudioApp = () => {
   const [backgroundPreview, setBackgroundPreview] = useState<BackgroundPreview | null>(null);
   const [publicViewerOrigin, setPublicViewerOrigin] = useState("http://viewer.localhost");
   const [notice, setNotice] = useState("Checking local instance…");
-  const [busy, setBusy] = useState(false);
-  const writeInFlightRef = useRef(false);
-  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingDraftWritesRef = useRef(0);
-  const busyOperationsRef = useRef(0);
+  const [activeOperations, setActiveOperations] = useState<ReadonlySet<StudioOperation>>(() => new Set());
+  const authenticationInFlightRef = useRef(false);
+  const publishInFlightRef = useRef(false);
+  const activeOperationCountsRef = useRef<Partial<Record<StudioOperation, number>>>({});
   const projectRef = useRef<StudioProject | null>(null);
   const pageIdRef = useRef<string | null>(null);
-  const projectLoadRequestRef = useRef(0);
-  const redoHistoryRef = useRef<DraftHistoryEntry[]>([]);
-  const undoHistoryRef = useRef<DraftHistoryEntry[]>([]);
+  const draftSessionRef = useRef<DraftSession<StudioProject, AssetRenderContext> | null>(null);
+  if (!draftSessionRef.current) {
+    draftSessionRef.current = new DraftSession({
+      emptyAssets: {},
+      transport: {
+        load: (projectId) => api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${projectId}/draft`),
+        write: ({ commands, expectedVersion, projectId }) => api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${projectId}/commands`, {
+          method: "POST",
+          body: JSON.stringify({ expectedVersion, commands })
+        })
+      }
+    });
+  }
+  const draftSession = draftSessionRef.current;
+  const [draftSessionSnapshot, setDraftSessionSnapshot] = useState<DraftSessionSnapshot<StudioProject, AssetRenderContext>>(() => draftSession.snapshot);
+  const busy = activeOperations.size > 0 || draftSessionSnapshot.loadingProjectId !== null || draftSessionSnapshot.pendingWrites > 0;
   const layerDragOrderRef = useRef<string[] | null>(null);
   const layerListRef = useRef<HTMLDivElement>(null);
   const layerPointerDragRef = useRef<LayerPointerDrag | null>(null);
@@ -259,17 +268,6 @@ export const StudioApp = () => {
     setLayerDragOrder(null);
     setLayerPointerDrag(null);
   };
-  const clearDraftHistory = (): void => {
-    undoHistoryRef.current = [];
-    redoHistoryRef.current = [];
-  };
-  const recordDraftHistory = (before: ProjectDocument, after: ProjectDocument): void => {
-    if (sameProjectDocument(before, after)) return;
-    undoHistoryRef.current.push({ before: structuredClone(before), after: structuredClone(after) });
-    if (undoHistoryRef.current.length > draftHistoryLimit) undoHistoryRef.current.shift();
-    redoHistoryRef.current = [];
-  };
-
   const page = useMemo(
     () => project?.draftDocument.pages.find((candidate) => candidate.id === pageId) ?? project?.draftDocument.pages[0] ?? null,
     [project, pageId]
@@ -330,12 +328,11 @@ export const StudioApp = () => {
     // Canvas writes are deliberately serialized rather than applied
     // optimistically. Do not enter a renderer view between a command being
     // requested and its authoritative draft response.
-    if (busy || writeInFlightRef.current || pendingDraftWritesRef.current > 0) {
+    if (busy || draftSession.hasPendingWrites) {
       setNotice("Wait for the current draft change to finish saving.");
       return;
     }
-    setWidgetId(null);
-    setSelectedWidgetIds([]);
+    setSelection(emptyCanvasSelection());
     clearLayerDrag();
     setEditorPanel(null);
     setAssetTrayTarget(undefined);
@@ -350,6 +347,32 @@ export const StudioApp = () => {
   const exitPreview = (): void => {
     setPreviewPanel(null);
     setSurfaceMode("canvas");
+  };
+
+  // A project route owns every item below. Resetting this set before a load or
+  // route exit prevents a stale panel, selected widget, asset choice, or device
+  // mode from being interpreted against another project's draft.
+  const resetProjectTransientState = (): void => {
+    pageIdRef.current = null;
+    setPageId(null);
+    setSelection(emptyCanvasSelection());
+    setRevealWidgetId(null);
+    setPageDrafts({});
+    setDraggedPageId(null);
+    clearLayerDrag();
+    setAssetTrayTarget(undefined);
+    setBackgroundAssetMode(null);
+    setBackgroundPanelTab(null);
+    setBackgroundPreview(null);
+    setAssetLibrary([]);
+    setVideoLibrary([]);
+    setLayout("desktop");
+    setSurfaceMode("canvas");
+    setPreviewPanel(null);
+    setPreviewDevice("desktop");
+    setPreviewOptions(initialPreviewOptions());
+    setEditorPanel(null);
+    setTextControl(null);
   };
 
   useEffect(() => {
@@ -379,39 +402,35 @@ export const StudioApp = () => {
     return () => document.removeEventListener("pointerdown", closePanelOnPointerDown);
   }, [editorPanel, previewPanel, selectedWidgetIds]);
 
+  useEffect(() => draftSession.subscribe((snapshot) => {
+    // Keep the ref synchronous for gestures whose completion happens before
+    // React paints. The session remains the sole writer of this data.
+    projectRef.current = snapshot.project;
+    setProject(snapshot.project);
+    setAssets(snapshot.assets);
+    setDraftSessionSnapshot(snapshot);
+  }), [draftSession]);
+
   useEffect(() => {
     if (!identity) return;
     if (!routeProjectId) {
-      projectLoadRequestRef.current += 1;
-      projectRef.current = null;
-      setProject(null);
-      setAssets({});
-      setPageId(null);
-      setWidgetId(null);
-      setSelectedWidgetIds([]);
-      setRevealWidgetId(null);
-      setPageDrafts({});
-      setDraggedPageId(null);
-      clearLayerDrag();
-      clearDraftHistory();
-      setPreviewPanel(null);
-      setPreviewOptions(initialPreviewOptions());
+      draftSession.clear();
+      resetProjectTransientState();
       setNotice("Workspace ready.");
       return;
     }
-    const requestId = ++projectLoadRequestRef.current;
     clearLayerDrag();
-    clearDraftHistory();
-    void loadProject(routeProjectId, requestId);
-  }, [identity, routeProjectId]);
+    void loadProject(routeProjectId);
+  }, [draftSession, identity, routeProjectId]);
 
   useEffect(() => {
-    const validSelection = selectedWidgetIds.filter((candidateId) => page?.widgets.some((candidate) => candidate.id === candidateId));
-    if (validSelection.length !== selectedWidgetIds.length) setSelectedWidgetIds(validSelection);
-    const primaryWidgetId = validSelection.at(-1) ?? null;
-    if (widgetId !== primaryWidgetId) setWidgetId(primaryWidgetId);
-    if (!primaryWidgetId) setTextControl(null);
-  }, [page, selectedWidgetIds, widgetId]);
+    const normalized = normalizeCanvasSelection(selection.widgetIds, page);
+    if (
+      normalized.primaryWidgetId !== selection.primaryWidgetId ||
+      normalized.widgetIds.length !== selection.widgetIds.length
+    ) setSelection(normalized);
+    if (!normalized.primaryWidgetId) setTextControl(null);
+  }, [page, selection]);
 
   useEffect(() => {
     const toggleDockPanelFromShortcut = (event: KeyboardEvent): void => {
@@ -456,21 +475,23 @@ export const StudioApp = () => {
   }, [page?.id]);
 
   useEffect(() => {
-    projectRef.current = project;
-  }, [project]);
-
-  useEffect(() => {
     pageIdRef.current = pageId;
   }, [pageId]);
 
-  const beginBusy = (): void => {
-    busyOperationsRef.current += 1;
-    setBusy(true);
+  const beginOperation = (operation: StudioOperation): void => {
+    activeOperationCountsRef.current[operation] = (activeOperationCountsRef.current[operation] ?? 0) + 1;
+    setActiveOperations(new Set(Object.entries(activeOperationCountsRef.current)
+      .filter(([, count]) => count && count > 0)
+      .map(([name]) => name as StudioOperation)));
   };
 
-  const endBusy = (): void => {
-    busyOperationsRef.current = Math.max(0, busyOperationsRef.current - 1);
-    if (busyOperationsRef.current === 0) setBusy(false);
+  const endOperation = (operation: StudioOperation): void => {
+    const remaining = Math.max(0, (activeOperationCountsRef.current[operation] ?? 0) - 1);
+    if (remaining === 0) delete activeOperationCountsRef.current[operation];
+    else activeOperationCountsRef.current[operation] = remaining;
+    setActiveOperations(new Set(Object.entries(activeOperationCountsRef.current)
+      .filter(([, count]) => count && count > 0)
+      .map(([name]) => name as StudioOperation)));
   };
 
   const initialise = async (): Promise<void> => {
@@ -499,47 +520,29 @@ export const StudioApp = () => {
     }
   };
 
-  const loadProject = async (projectId: string, requestId: number): Promise<void> => {
-    beginBusy();
+  const loadProject = async (projectId: string): Promise<void> => {
+    resetProjectTransientState();
     setNotice("Loading project…");
-    try {
-      const draft = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${projectId}/draft`);
-      if (requestId !== projectLoadRequestRef.current) return;
-      projectRef.current = draft.project;
-      setProject(draft.project);
-      setAssets(draft.assets);
-      setPageId(draft.project.draftDocument.pages[0]?.id ?? null);
-      setWidgetId(null);
-      setSelectedWidgetIds([]);
-      setRevealWidgetId(null);
-      setPageDrafts({});
-      setDraggedPageId(null);
-      clearLayerDrag();
-      clearDraftHistory();
-      setLayout("desktop");
-      setSurfaceMode("canvas");
-      setPreviewPanel(null);
-      setPreviewDevice("desktop");
-      setPreviewOptions(initialPreviewOptions());
-      setEditorPanel(null);
+    const result = await draftSession.load(projectId);
+    if (result.kind === "stale") return;
+    if (result.kind === "loaded") {
+      setPageId(result.project.draftDocument.pages[0]?.id ?? null);
+      setSelection(emptyCanvasSelection());
       setNotice("Draft loaded. Canvas and Preview share the public renderer.");
-    } catch (error) {
-      if (requestId !== projectLoadRequestRef.current) return;
-      setNotice(messageFor(error));
-      navigateHome();
-    } finally {
-      endBusy();
+      return;
     }
+    setNotice(messageFor(result.error));
+    navigateHome();
   };
 
   const authenticate = async (mode: "bootstrap" | "login", form: HTMLFormElement): Promise<void> => {
-    if (writeInFlightRef.current) return;
+    if (authenticationInFlightRef.current) return;
     const data = new FormData(form);
     const email = String(data.get("email") ?? "");
     const password = String(data.get("password") ?? "");
     const workspaceName = String(data.get("workspaceName") ?? "SteadyMag workspace");
-    writeInFlightRef.current = true;
-    beginBusy();
+    authenticationInFlightRef.current = true;
+    beginOperation("authentication");
     try {
       const result = await api<{ identity: Identity }>(`/api/${mode}`, {
         method: "POST",
@@ -552,8 +555,8 @@ export const StudioApp = () => {
     } catch (error) {
       setNotice(messageFor(error));
     } finally {
-      writeInFlightRef.current = false;
-      endBusy();
+      authenticationInFlightRef.current = false;
+      endOperation("authentication");
     }
   };
 
@@ -568,9 +571,11 @@ export const StudioApp = () => {
   };
 
   const logout = async (): Promise<void> => {
-    beginBusy();
+    beginOperation("session");
     try {
       await api("/api/logout", { method: "POST" });
+      draftSession.clear();
+      resetProjectTransientState();
       navigateHome();
       setIdentity(null);
       setBootstrapAvailable(false);
@@ -578,102 +583,57 @@ export const StudioApp = () => {
     } catch (error) {
       setNotice(messageFor(error));
     } finally {
-      endBusy();
+      endOperation("session");
     }
   };
 
   const saveCommands = (
-    commands: readonly ProjectCommand[],
+    commands: readonly CanonicalProjectCommand[],
     options: { recordHistory?: boolean } = {}
   ): Promise<boolean> => {
     if (commands.length === 0) return Promise.resolve(true);
-    const targetProjectId = projectRef.current?.id;
-    if (!targetProjectId) return Promise.resolve(false);
-    const recordHistory = options.recordHistory !== false;
-    pendingDraftWritesRef.current += 1;
-    beginBusy();
-
-    const execute = async (): Promise<boolean> => {
-      writeInFlightRef.current = true;
-      try {
-        const currentProject = projectRef.current;
-        if (!currentProject || currentProject.id !== targetProjectId) return false;
-        const beforeDocument = structuredClone(currentProject.draftDocument);
-        setNotice("Saving typed command…");
-        const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/commands`, {
-          method: "POST",
-          body: JSON.stringify({ expectedVersion: currentProject.draftVersion, commands })
-        });
-        if (projectRef.current?.id !== targetProjectId) return false;
-        projectRef.current = result.project;
-        setProject(result.project);
-        setAssets(result.assets);
-        if (recordHistory) recordDraftHistory(beforeDocument, result.project.draftDocument);
-        setNotice(result.project.draftVersion === currentProject.draftVersion
-          ? "No draft change to save."
-          : `Draft saved as version ${result.project.draftVersion}.`);
+    setNotice("Saving typed command…");
+    return draftSession.save(commands, options).then((result) => {
+      if (result.kind === "saved") {
+        const version = draftSession.snapshot.project?.draftVersion;
+        setNotice(result.changed && version !== undefined ? `Draft saved as version ${version}.` : "No draft change to save.");
         return true;
-      } catch (error) {
-        await recoverDraftAfterWriteFailure(error, "Draft changed elsewhere.", targetProjectId);
-        return false;
-      } finally {
-        writeInFlightRef.current = false;
-        pendingDraftWritesRef.current -= 1;
-        endBusy();
       }
-    };
-
-    const queued = writeQueueRef.current.then(execute, execute);
-    writeQueueRef.current = queued.then(() => undefined, () => undefined);
-    return queued;
+      if (result.kind === "failed") {
+        const failure = result.error instanceof ApiError && result.error.status === 409
+          ? "Draft changed elsewhere."
+          : messageFor(result.error);
+        setNotice(result.reloaded ? `${failure} Latest draft reloaded.` : failure);
+      }
+      return false;
+    });
   };
 
-  const save = (command: ProjectCommand): Promise<boolean> => saveCommands([command]);
+  const save = (command: CanonicalProjectCommand): Promise<boolean> => saveCommands([command]);
 
   const reloadDraft = async (targetProjectId: string): Promise<boolean> => {
-    const currentProject = projectRef.current;
-    if (!currentProject || currentProject.id !== targetProjectId) return false;
-    const result = await api<{ project: StudioProject; assets: AssetRenderContext }>(`/api/projects/${currentProject.id}/draft`);
-    if (projectRef.current?.id !== targetProjectId) return false;
-    projectRef.current = result.project;
-    setProject(result.project);
-    setAssets(result.assets);
-    return true;
+    const result = await draftSession.reload(targetProjectId);
+    return result.kind === "loaded";
   };
 
   const restoreDraftHistory = async (direction: "undo" | "redo"): Promise<boolean> => {
-    if (writeInFlightRef.current || pendingDraftWritesRef.current > 0) return false;
-    const source = direction === "undo" ? undoHistoryRef.current : redoHistoryRef.current;
-    const destination = direction === "undo" ? redoHistoryRef.current : undoHistoryRef.current;
-    const entry = source.at(-1);
-    const currentProject = projectRef.current;
-    if (!entry || !currentProject) return false;
-
-    const document = direction === "undo" ? entry.before : entry.after;
-    if (sameProjectDocument(document, currentProject.draftDocument)) {
-      clearDraftHistory();
+    const restored = direction === "undo" ? await draftSession.undo() : await draftSession.redo();
+    if (restored.kind !== "saved") {
+      if (restored.kind === "failed") setNotice(messageFor(restored.error));
       return false;
     }
-
-    const restored = await saveCommands([{
-      kind: "restore-document",
-      document: structuredClone(document)
-    }], { recordHistory: false });
-    if (!restored) return false;
-
-    source.pop();
-    destination.push(entry);
+    const document = draftSession.snapshot.project?.draftDocument;
+    if (!document) return false;
     const nextPageId = document.pages.some((candidate) => candidate.id === pageIdRef.current)
       ? pageIdRef.current
       : document.pages[0]?.id ?? null;
     const nextPage = document.pages.find((candidate) => candidate.id === nextPageId) ?? null;
-    const nextSelection = selectedWidgetIds.filter((candidateId) => nextPage?.widgets.some((candidate) => candidate.id === candidateId));
     pageIdRef.current = nextPageId;
     setPageId(nextPageId);
-    setSelectedWidgetIds(nextSelection);
-    setWidgetId(nextSelection.at(-1) ?? null);
+    const nextSelection = normalizeCanvasSelection(selection.widgetIds, nextPage);
+    setSelection(nextSelection);
     setRevealWidgetId((current) => nextPage?.widgets.some((candidate) => candidate.id === current) ? current : null);
-    if (nextSelection.length === 0) setTextControl(null);
+    if (nextSelection.widgetIds.length === 0) setTextControl(null);
     setNotice(direction === "undo" ? "Undid the last draft edit." : "Redid the draft edit.");
     return true;
   };
@@ -683,7 +643,6 @@ export const StudioApp = () => {
     const failure = error instanceof ApiError && error.status === 409 ? conflictMessage : messageFor(error);
     try {
       if (await reloadDraft(targetProjectId)) {
-        clearDraftHistory();
         setNotice(`${failure} Latest draft reloaded.`);
       }
     } catch {
@@ -706,15 +665,15 @@ export const StudioApp = () => {
         isEditableKeyboardTarget(event.target)
       ) return;
 
-      const source = event.shiftKey ? redoHistoryRef.current : undoHistoryRef.current;
-      if (source.length === 0 || busy || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
+      const available = event.shiftKey ? draftSessionSnapshot.canRedo : draftSessionSnapshot.canUndo;
+      if (!available || busy || draftSession.hasPendingWrites) return;
       event.preventDefault();
       void restoreDraftHistory(event.shiftKey ? "redo" : "undo");
     };
 
     window.addEventListener("keydown", handleUndoRedoShortcut);
     return () => window.removeEventListener("keydown", handleUndoRedoShortcut);
-  }, [busy, identity, project, routeProjectId, selectedWidgetIds, surfaceMode]);
+  }, [busy, draftSession, draftSessionSnapshot.canRedo, draftSessionSnapshot.canUndo, identity, project, routeProjectId, selection.widgetIds, surfaceMode]);
 
   const changePageDraft = (targetPageId: string, patch: Partial<{ title: string; slug: string }>): void => {
     const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
@@ -777,8 +736,7 @@ export const StudioApp = () => {
     if (await save({ kind: "create-page", page: createdPage })) {
       if (pageIdRef.current === page.id) {
         setPageId(createdPage.id);
-        setWidgetId(null);
-        setSelectedWidgetIds([]);
+        setSelection(emptyCanvasSelection());
       }
       setNotice("Blank page added.");
     }
@@ -792,8 +750,7 @@ export const StudioApp = () => {
     if (await save({ kind: "duplicate-page", pageId: sourcePageId, newPageId, newWidgetIds })) {
       if (pageIdRef.current === sourcePageId) {
         setPageId(newPageId);
-        setWidgetId(null);
-        setSelectedWidgetIds([]);
+        setSelection(emptyCanvasSelection());
       }
       setNotice("Page duplicated.");
     }
@@ -811,8 +768,7 @@ export const StudioApp = () => {
     if (await save({ kind: "delete-page", pageId: targetPageId })) {
       if (pageIdRef.current === targetPageId) {
         setPageId(replacement!.id);
-        setWidgetId(null);
-        setSelectedWidgetIds([]);
+        setSelection(emptyCanvasSelection());
       }
       discardPageDraft(targetPageId);
       setNotice("Page deleted.");
@@ -959,10 +915,9 @@ export const StudioApp = () => {
     if (!page) return;
     if (await save({ kind: "set-widget-visibility", pageId: page.id, widgetId: targetWidgetId, layout, visible })) {
       if (!visible && selectedWidgetIds.includes(targetWidgetId)) {
-        const nextSelection = selectedWidgetIds.filter((candidateId) => candidateId !== targetWidgetId);
-        setSelectedWidgetIds(nextSelection);
-        setWidgetId(nextSelection.at(-1) ?? null);
-        if (nextSelection.length === 0) setTextControl(null);
+        const nextSelection = selectionWithoutWidget(selection, targetWidgetId);
+        setSelection(nextSelection);
+        if (nextSelection.widgetIds.length === 0) setTextControl(null);
       }
       setNotice(visible ? "Layer shown." : "Layer hidden.");
     }
@@ -976,10 +931,10 @@ export const StudioApp = () => {
   };
 
   const publish = async (): Promise<void> => {
-    if (!project || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
+    if (!project || publishInFlightRef.current || draftSession.hasPendingWrites) return;
     const targetProject = project;
-    writeInFlightRef.current = true;
-    beginBusy();
+    publishInFlightRef.current = true;
+    beginOperation("publishing");
     try {
       const result = await api<{ revision: { revisionNumber: number } }>(`/api/projects/${targetProject.id}/publish`, {
         method: "POST",
@@ -991,8 +946,8 @@ export const StudioApp = () => {
     } catch (error) {
       await recoverDraftAfterWriteFailure(error, "Publish stopped because the draft changed.", targetProject.id);
     } finally {
-      writeInFlightRef.current = false;
-      endBusy();
+      publishInFlightRef.current = false;
+      endOperation("publishing");
     }
   };
 
@@ -1048,7 +1003,7 @@ export const StudioApp = () => {
       if (copy.layoutOverrides.mobile) copy.layoutOverrides.mobile.zIndex = zIndex;
       return { copy, geometry: geometries[source.id]! };
     });
-    const commands: ProjectCommand[] = copies.flatMap(({ copy, geometry }) => [
+    const commands: CanonicalProjectCommand[] = copies.flatMap(({ copy, geometry }) => [
       { kind: "create-widget", pageId: targetPageId, widget: copy },
       { kind: "set-geometry", pageId: targetPageId, widgetId: copy.id, layout: targetLayout, patch: { x: geometry.x, y: geometry.y } }
     ]);
@@ -1079,7 +1034,7 @@ export const StudioApp = () => {
     // Buttons are visually disabled by `busy`, but this synchronous guard is
     // the actual write boundary: two events can arrive before React paints the
     // disabled state. Each guide mutation must therefore use the latest draft.
-    if (!page || writeInFlightRef.current || pendingDraftWritesRef.current > 0) return;
+    if (!page || draftSession.hasPendingWrites) return;
     void save({ kind: "set-page-guides", pageId: page.id, patch });
   };
 
@@ -1094,8 +1049,7 @@ export const StudioApp = () => {
         event.metaKey ||
         event.shiftKey ||
         busy ||
-        writeInFlightRef.current ||
-        pendingDraftWritesRef.current > 0 ||
+        draftSession.hasPendingWrites ||
         !identity ||
         !routeProjectId ||
         !project ||
@@ -1142,8 +1096,7 @@ export const StudioApp = () => {
       widget.content = { ...widget.content, text: pastedText, colorRanges: [] };
     }
     if (await save({ kind: "create-widget", pageId: page.id, widget })) {
-      setWidgetId(widget.id);
-      setSelectedWidgetIds([widget.id]);
+      setSelection({ widgetIds: [widget.id], primaryWidgetId: widget.id });
       setRevealWidgetId(widget.id);
       setEditorPanel(type === "text" ? null : "inspector");
       setTextControl(null);
@@ -1191,7 +1144,7 @@ export const StudioApp = () => {
 
   const uploadImage = async (file: File | null): Promise<void> => {
     if (!file || busy) return;
-    beginBusy();
+    beginOperation("asset-upload");
     setNotice("Uploading and processing image…");
     try {
       const form = new FormData();
@@ -1202,7 +1155,7 @@ export const StudioApp = () => {
     } catch (error) {
       setNotice(messageFor(error));
     } finally {
-      endBusy();
+      endOperation("asset-upload");
     }
   };
 
@@ -1238,7 +1191,7 @@ export const StudioApp = () => {
     const targetProjectId = projectRef.current?.id;
     const targetPage = page;
     if (!targetProjectId) return;
-    beginBusy();
+    beginOperation("asset-upload");
     setNotice(mode === "image" ? "Uploading background picture…" : "Uploading slideshow picture…");
     try {
       const form = new FormData();
@@ -1254,7 +1207,7 @@ export const StudioApp = () => {
     } catch (error) {
       if (projectRef.current?.id === targetProjectId) setNotice(messageFor(error));
     } finally {
-      endBusy();
+      endOperation("asset-upload");
     }
   };
 
@@ -1263,7 +1216,7 @@ export const StudioApp = () => {
     const targetProjectId = projectRef.current?.id;
     const targetPage = page;
     if (!targetProjectId) return;
-    beginBusy();
+    beginOperation("asset-upload");
     setNotice("Uploading MP4 background…");
     try {
       const form = new FormData();
@@ -1277,7 +1230,7 @@ export const StudioApp = () => {
     } catch (error) {
       if (projectRef.current?.id === targetProjectId) setNotice(messageFor(error));
     } finally {
-      endBusy();
+      endOperation("asset-upload");
     }
   };
 
@@ -1310,8 +1263,7 @@ export const StudioApp = () => {
       ordinal: page.widgets.filter((candidate) => candidate.type === "picture").length
     });
     if (await save({ kind: "create-widget", pageId: page.id, widget: picture })) {
-      setWidgetId(picture.id);
-      setSelectedWidgetIds([picture.id]);
+      setSelection({ widgetIds: [picture.id], primaryWidgetId: picture.id });
       setRevealWidgetId(picture.id);
       setEditorPanel("inspector");
       setAssetTrayTarget(undefined);
@@ -1412,10 +1364,10 @@ export const StudioApp = () => {
     // refreshed project ref rather than the render snapshot, which can still
     // precede React's state update at that exact moment.
     const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
-    const validIds = [...new Set(candidateIds)].filter((candidateId) => currentPage?.widgets.some((candidate) => candidate.id === candidateId));
-    const selectedWidgetId = validIds.at(-1) ?? null;
-    setSelectedWidgetIds(validIds);
-    setWidgetId(selectedWidgetId);
+    const nextSelection = normalizeCanvasSelection(candidateIds, currentPage);
+    const validIds = nextSelection.widgetIds;
+    const selectedWidgetId = nextSelection.primaryWidgetId;
+    setSelection(nextSelection);
     const selected = validIds.flatMap((candidateId) => {
       const candidate = currentPage?.widgets.find((widget) => widget.id === candidateId);
       return candidate ? [candidate] : [];
@@ -1567,7 +1519,7 @@ export const StudioApp = () => {
                   aria-label={`Open ${candidate.title}`}
                   aria-pressed={selected}
                   className="page-panel-thumbnail"
-                  onClick={() => { setPageId(candidate.id); setWidgetId(null); setSelectedWidgetIds([]); }}
+                  onClick={() => { setPageId(candidate.id); setSelection(emptyCanvasSelection()); }}
                   style={{ background: pageBackgroundColor(candidate.background, candidate.canvas.background) }}
                   type="button"
                 >
@@ -3026,9 +2978,6 @@ const moveIdRelativeToTarget = (
 
 const sameIdOrder = (left: readonly string[], right: readonly string[]): boolean => left.length === right.length
   && left.every((candidate, index) => candidate === right[index]);
-
-const sameProjectDocument = (left: ProjectDocument, right: ProjectDocument): boolean =>
-  JSON.stringify(left) === JSON.stringify(right);
 
 const orderWidgetsForLayerPanel = (widgets: readonly Widget[], layout: LayoutName): Widget[] => widgets
   .map((widget, sourceIndex) => ({ widget, sourceIndex, zIndex: resolveWidget(widget, layout).geometry.zIndex }))

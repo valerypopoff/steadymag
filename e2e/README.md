@@ -1,7 +1,11 @@
 # Browser proof scenarios
 
-The browser suite defaults to the dedicated port-8081 E2E stack defined by
-`compose.e2e.yaml`; set `STEADYMAG_E2E_BASE_URL` and
+The browser suite defaults to the dedicated port-8081 E2E stack formed by
+`compose.yaml` plus `compose.e2e.yaml`; the override sets
+`PUBLIC_VIEWER_ORIGIN=http://viewer.localhost:8081` so Project Settings links
+remain on the same disposable origin. Start it with
+`docker compose -p steadymag-e2e -f compose.yaml -f compose.e2e.yaml up -d --build --wait`.
+Set `STEADYMAG_E2E_BASE_URL` and
 `STEADYMAG_E2E_VIEWER_BASE_URL` only for another disposable target.
 `global-setup.ts` bootstraps a fresh local owner only on
 `localhost`/`.localhost`/loopback targets when the target has no owner. A remote

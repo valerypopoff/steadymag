@@ -48,7 +48,10 @@ pnpm test:e2e
 ```
 
 `pnpm test:e2e` defaults to the dedicated port-8081 disposable Compose stack,
-not the ordinary port-80 local stack. On a fresh local, `.localhost`, or
+formed by `compose.yaml` plus `compose.e2e.yaml`, not the ordinary port-80
+local stack. The override pins `PUBLIC_VIEWER_ORIGIN` to the port-8081 Viewer
+origin; start it with `docker compose -p steadymag-e2e -f compose.yaml -f
+compose.e2e.yaml up -d --build --wait`. On a fresh local, `.localhost`, or
 loopback stack, Playwright creates a unique local owner automatically and stores
 its generated credentials only in ignored `.cache/steadymag-e2e-state.json`.
 Later runs reuse those credentials only for the same local origin and never
@@ -73,6 +76,11 @@ the scenario manifest and baseline-update procedure.
 
 - Model resolution/migration/inline colour behaviour:
   `packages/document-model/src/*.test.ts`
+- Shared command schema and inverse-history round trips:
+  `packages/document-model/src/command-history.test.ts`
+- Studio draft lifecycle and atomic selection invariants:
+  `apps/studio/src/draft-session.test.ts` and
+  `apps/studio/src/canvas-selection.test.ts`
 - Canvas geometry and selection math:
   `apps/studio/src/canvas-geometry.test.ts`
 - App service rules/assets/projects: `apps/app/src/services/*.test.ts` and
@@ -121,9 +129,10 @@ font assets, and that public viewer/media origins agree with the proxy setup.
 
 - A missing visual feature in Preview/public usually belongs in
   `packages/renderer`, not Canvas CSS.
-- A stale save or conflict begins at Studio’s FIFO write boundary and ends at
-  the App’s expected-version `saveDraftIfVersion` path; inspect both before
-  adding retries.
+- A stale save or conflict begins at `DraftSession`’s FIFO write boundary and
+  ends at the App’s expected-version `saveDraftIfVersion` path; inspect both
+  before adding retries. Do not replay queued commands after recovery: the
+  session invalidates them and reloads the current draft.
 - A media privacy issue must be traced through the App’s route authorization,
   repository public-reference lookup, and manifest/revision creation—not merely
   the client URL.

@@ -59,73 +59,84 @@ export const TextColorRangeSchema = Type.Object({
 });
 export type TextColorRange = Static<typeof TextColorRangeSchema>;
 
+export const TextTagSchema = Type.Union([Type.Literal("h1"), Type.Literal("h2"), Type.Literal("p")]);
+export const TextContentSchema = Type.Object({
+  text: Type.String(),
+  // An omitted value means every character inherits style.color. Keeping this
+  // additive preserves existing schema-v5 documents unchanged.
+  colorRanges: Type.Optional(Type.Array(TextColorRangeSchema)),
+  tag: TextTagSchema,
+  language: Type.Optional(Type.String())
+});
+export const TextWidgetStyleSchema = Type.Object({
+  color: Type.String(),
+  fontFamily: Type.String(),
+  fontId: Type.Optional(Type.String({ minLength: 1 })),
+  fontSize: Type.Number({ minimum: 1 }),
+  lineHeight: Type.Number({ minimum: 0.5 }),
+  letterSpacing: Type.Number(),
+  // Keep numeric incoming values numeric when this schema is reused by Fastify/Ajv.
+  // The string branch remains only for legacy documents without a catalogue font ID.
+  fontWeight: Type.Union([Type.Number(), Type.String()]),
+  // Optional defaults preserve existing documents: text used auto height and
+  // top alignment before the Readymag-style resizing modes were exposed.
+  sizing: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("fixed")])),
+  verticalAlign: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")])),
+  textAlign: Type.Optional(Type.Union([
+    Type.Literal("left"),
+    Type.Literal("center"),
+    Type.Literal("right"),
+    Type.Literal("justify")
+  ]))
+});
+
 export const TextWidgetSchema = Type.Intersect([
   BaseWidgetSchema,
   Type.Object({
     type: Type.Literal("text"),
-    content: Type.Object({
-      text: Type.String(),
-      // An omitted value means every character inherits style.color. Keeping
-      // this additive preserves existing schema-v5 documents unchanged.
-      colorRanges: Type.Optional(Type.Array(TextColorRangeSchema)),
-      tag: Type.Union([Type.Literal("h1"), Type.Literal("h2"), Type.Literal("p")]),
-      language: Type.Optional(Type.String())
-    }),
-    style: Type.Object({
-      color: Type.String(),
-      fontFamily: Type.String(),
-      fontId: Type.Optional(Type.String({ minLength: 1 })),
-      fontSize: Type.Number({ minimum: 1 }),
-      lineHeight: Type.Number({ minimum: 0.5 }),
-      letterSpacing: Type.Number(),
-      // Keep numeric incoming values numeric when this schema is reused by Fastify/Ajv.
-      // The string branch remains only for legacy documents without a catalogue font ID.
-      fontWeight: Type.Union([Type.Number(), Type.String()]),
-      // Optional defaults preserve existing documents: text used auto height and
-      // top alignment before the Readymag-style resizing modes were exposed.
-      sizing: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("fixed")])),
-      verticalAlign: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")])),
-      textAlign: Type.Optional(Type.Union([
-        Type.Literal("left"),
-        Type.Literal("center"),
-        Type.Literal("right"),
-        Type.Literal("justify")
-      ]))
-    })
+    content: TextContentSchema,
+    style: TextWidgetStyleSchema
   })
 ]);
+
+export const ShapeKindSchema = Type.Union([Type.Literal("rectangle"), Type.Literal("ellipse")]);
+export const ShapeContentSchema = Type.Object({ shape: ShapeKindSchema });
+export const ShapeWidgetStyleSchema = Type.Object({
+  fill: Type.String(),
+  borderRadius: Type.Number({ minimum: 0 })
+});
 
 export const ShapeWidgetSchema = Type.Intersect([
   BaseWidgetSchema,
   Type.Object({
     type: Type.Literal("shape"),
-    content: Type.Object({
-      shape: Type.Union([Type.Literal("rectangle"), Type.Literal("ellipse")])
-    }),
-    style: Type.Object({
-      fill: Type.String(),
-      borderRadius: Type.Number({ minimum: 0 })
-    })
+    content: ShapeContentSchema,
+    style: ShapeWidgetStyleSchema
   })
 ]);
+
+export const BackgroundFitSchema = Type.Union([Type.Literal("cover"), Type.Literal("contain")]);
+export const FocalPointSchema = Type.Object({
+  x: Type.Number({ minimum: 0, maximum: 1 }),
+  y: Type.Number({ minimum: 0, maximum: 1 })
+});
+export const PictureContentSchema = Type.Object({
+  assetVersionId: Type.String({ minLength: 1 }),
+  alt: Type.String(),
+  decorative: Type.Boolean()
+});
+export const PictureWidgetStyleSchema = Type.Object({
+  objectFit: BackgroundFitSchema,
+  borderRadius: Type.Number({ minimum: 0 }),
+  focalPoint: FocalPointSchema
+});
 
 export const PictureWidgetSchema = Type.Intersect([
   BaseWidgetSchema,
   Type.Object({
     type: Type.Literal("picture"),
-    content: Type.Object({
-      assetVersionId: Type.String({ minLength: 1 }),
-      alt: Type.String(),
-      decorative: Type.Boolean()
-    }),
-    style: Type.Object({
-      objectFit: Type.Union([Type.Literal("cover"), Type.Literal("contain")]),
-      borderRadius: Type.Number({ minimum: 0 }),
-      focalPoint: Type.Object({
-        x: Type.Number({ minimum: 0, maximum: 1 }),
-        y: Type.Number({ minimum: 0, maximum: 1 })
-      })
-    })
+    content: PictureContentSchema,
+    style: PictureWidgetStyleSchema
   })
 ]);
 
@@ -146,12 +157,6 @@ export const CanvasSchema = Type.Object({
   background: Type.String()
 });
 export type Canvas = Static<typeof CanvasSchema>;
-
-const BackgroundFitSchema = Type.Union([Type.Literal("cover"), Type.Literal("contain")]);
-const FocalPointSchema = Type.Object({
-  x: Type.Number({ minimum: 0, maximum: 1 }),
-  y: Type.Number({ minimum: 0, maximum: 1 })
-});
 
 export const PageBackgroundSchema = Type.Union([
   Type.Object({
