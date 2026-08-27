@@ -47,11 +47,27 @@ pnpm build
 pnpm test:e2e
 ```
 
-`pnpm test:e2e` expects the Compose stack, a bootstrapped disposable owner, and
-the `STEADYMAG_E2E_EMAIL` / `STEADYMAG_E2E_PASSWORD` shell environment values.
-It mutates the seeded project and creates revisions, so never point it at a
-production or valuable shared instance. `STEADYMAG_E2E_BASE_URL` and
-`STEADYMAG_E2E_VIEWER_BASE_URL` support an alternate stack.
+`pnpm test:e2e` defaults to the dedicated port-8081 disposable Compose stack,
+not the ordinary port-80 local stack. On a fresh local, `.localhost`, or
+loopback stack, Playwright creates a unique local owner automatically and stores
+its generated credentials only in ignored `.cache/steadymag-e2e-state.json`.
+Later runs reuse those credentials only for the same local origin and never
+reuse user-supplied environment credentials. A fresh non-local target is
+rejected unless the caller explicitly sets
+`STEADYMAG_E2E_ALLOW_REMOTE_BOOTSTRAP=true` for that run. Each browser scenario
+then gets a fresh project cloned from the untouched bootstrap seed through the
+normal expected-version command API. This removes the shared-project ordering
+hazard without adding a privileged test-only data path.
+
+If the target already has an owner, provide both `STEADYMAG_E2E_EMAIL` and
+`STEADYMAG_E2E_PASSWORD`; the suite otherwise stops before changing anything.
+It creates normal projects and revisions and cannot delete them through a hidden
+endpoint, so never point it at production or a valuable shared instance. Remove
+the isolated Compose volumes after proof. `STEADYMAG_E2E_BASE_URL` and
+`STEADYMAG_E2E_VIEWER_BASE_URL` support an alternate stack. The functional
+cases are split by product seam and the deterministic Studio UI snapshots live
+in `e2e/ui-visuals.spec.ts`; see [`../e2e/README.md`](../e2e/README.md) for
+the scenario manifest and baseline-update procedure.
 
 ## Test ownership
 
@@ -62,11 +78,32 @@ production or valuable shared instance. `STEADYMAG_E2E_BASE_URL` and
 - App service rules/assets/projects: `apps/app/src/services/*.test.ts` and
   `apps/app/src/app.test.ts`
 - Shared visual renderer: `packages/renderer/src/viewer-document.test.tsx`
-- Browser publication/Studio flows: `e2e/publish.spec.ts`
+- Browser publication/Studio flows: seam-specific `e2e/*.spec.ts` files plus
+  the shared `e2e/support/` fixture/helpers and manifest; see
+  [`../e2e/README.md`](../e2e/README.md) before moving a scenario.
+- E2E safety guard: `e2e/support/e2e-target.test.ts` proves that automatic
+  bootstrap remains local by default, a remote empty instance requires an
+  explicit acknowledgement, and generated credentials cannot cross target or
+  credential-source boundaries.
+
+Playwright discovers only `e2e/**/*.spec.ts`; support checks stay in Vitest so a
+shared helper cannot accidentally become a second browser test with a different
+runner contract.
 
 When adding a feature, add coverage at the lowest durable layer first. Browser
 coverage should protect real interaction seams (focus, selection, drag,
 publication, routing), not duplicate every unit assertion.
+
+## Workspace performance baseline
+
+The current 100-project library baseline is documented in
+[`performance-baseline.md`](performance-baseline.md). Run it only on the
+explicit `steadymag-profile` disposable Compose stack; the script refuses a
+target that already has an owner or is not local. It creates normal projects
+through the App,
+captures browser resource/heap/scroll measurements and a local raw Playwright
+trace, then writes the reviewed JSON baseline under `performance/baselines/`.
+The trace is intentionally ignored because it is host-specific and can be large.
 
 ## Data, backup, and recovery
 

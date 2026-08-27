@@ -249,8 +249,8 @@ it impossible.
 | Concern | Selected technology / boundary | Reason for this deployment profile |
 | --- | --- | --- |
 | Language/build | TypeScript on the current Node.js LTS; `pnpm` workspaces | One language across editor, renderer, API and worker; broad Docker/native-media ecosystem. |
-| Studio | React + Vite; DOM/CSS artboard; Zustand command/history state | The editor is a complex client application, not a server-rendered marketing site.  DOM/CSS preserves the browser behaviors designers are authoring. |
-| Text | ProseMirror with a deliberately small custom schema | Rich semantic text, precise inline styles, and no need to inherit a generic block editor. |
+| Studio | React + Vite; DOM/CSS artboard; React session/history state | The editor is a complex client application, not a server-rendered marketing site. DOM/CSS preserves the browser behaviors designers are authoring. Zustand remains a future option only if measured subscription pressure justifies it. |
+| Text | Bounded v5 text: plain text plus inline colour ranges | This is the implemented model. A small ProseMirror schema is conditional future work, requiring an approved rich-text need and versioned migration before installation. |
 | Shared rendering | One React renderer package used by the Studio preview iframe and public Viewer; later by the static exporter | Eliminates preview/published drift; never make the canvas editor a second renderer. |
 | API | Fastify + TypeBox/JSON Schema | Typed, schema-validated HTTP APIs and a small extensible Node service. |
 | Persistence | PostgreSQL + Drizzle migrations; JSONB project document plus relational metadata | PostgreSQL is available, gives durable revision/domain/form metadata, and avoids a second document database. |
@@ -1682,6 +1682,20 @@ proves visual recognition without introducing a queue, screenshot service, or
 duplicate render pipeline. Replace it with captured, revision-keyed thumbnails
 only when loading/performance measurements justify that operational cost.
 
+**Measured baseline (2026-08-27):** a clean 100-project workspace has 100 card
+iframe elements, makes 48 preview-frame requests in the settled initial window
+and 100 after a complete scroll traversal, and reached its loaded library status in 360 ms on
+the documented local Playwright profile. This is diagnostic evidence, not an
+agreed budget or an automatic reason to introduce thumbnail generation; see
+[`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).
+
+**Regression infrastructure (2026-08-27):** the 16 functional browser scenarios
+and a deterministic Studio-chrome visual suite are split by ownership seam.
+They default to a dedicated disposable port-8081 stack, not the ordinary local
+instance; a generated credential can be reused only for that exact local test
+origin. See [`e2e/README.md`](e2e/README.md) and
+[`developer-docs/testing-and-operations.md`](developer-docs/testing-and-operations.md).
+
 The editor now presents the actual freeform authoring surface as the dominant
 full-screen canvas with small floating controls. Bottom-left Pages, Devices,
 Layers, and Widgets panels mirror the reference interaction model; bottom-right
@@ -1757,8 +1771,8 @@ Shape, Picture, or future widget panels.
   retaining every widget-level typography, box, opacity, rotation, and reflection
   style while typing. Blur persists one `set-text` command and Escape restores
   the authoritative content. Paste and formatting shortcuts cannot introduce
-  unmodelled HTML; inline rich spans remain part of the planned ProseMirror
-  schema. Its whole authored box uses the native text cursor and receives direct
+  unmodelled HTML; richer inline structures remain conditional on the separate
+  text-model decision and a versioned migration. Its whole authored box uses the native text cursor and receives direct
   clicks while editing, so the browser positions the caret at the click; a click
   outside Canvas text controls clears selection. The centered page box is a
   designer guide only, not a widget crop. Canvas computes a scrollable work

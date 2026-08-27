@@ -1,0 +1,6 @@
+# Optional isolated stack for repeatable workspace-performance profiling. Combine
+# with compose.yaml under the explicit `steadymag-profile` project name.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:8082:80"

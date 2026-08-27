@@ -259,9 +259,13 @@ npm run dev:stop
 path: it runs the whole stack behind Caddy at `studio.localhost` and
 `viewer.localhost`.
 
-`pnpm test:e2e` expects the Compose stack to be running and accepts
-`STEADYMAG_E2E_BASE_URL` when a different Studio URL is used. It also needs an
-already-bootstrapped local owner; provide credentials only through the shell
+`pnpm test:e2e` targets the dedicated disposable Studio and Viewer origins on
+port 8081 by default. It accepts `STEADYMAG_E2E_BASE_URL` and
+`STEADYMAG_E2E_VIEWER_BASE_URL` only when a different test stack is intended.
+On a fresh local or `.localhost` disposable stack it bootstraps a one-run local
+owner automatically. Its ignored generated credentials are reused for later
+runs against that exact local target. If the target already has an owner and no
+matching generated credentials exist, provide credentials only through the shell
 environment, never a tracked file:
 
 ```powershell
@@ -270,9 +274,19 @@ $env:STEADYMAG_E2E_PASSWORD = "your-local-test-password"
 pnpm test:e2e
 ```
 
-Use `STEADYMAG_E2E_VIEWER_BASE_URL` as well when the Viewer host differs from
-`http://viewer.localhost`. The E2E suite changes the seeded project and creates
-published revisions, so run it only against disposable local development data.
+For an intentionally empty non-local test target, require an explicit one-run
+acknowledgement before the suite can bootstrap its first owner:
+
+```powershell
+$env:STEADYMAG_E2E_ALLOW_REMOTE_BOOTSTRAP = "true"
+pnpm test:e2e
+```
+
+Do not use this acknowledgement for production or a shared workspace.
+
+The suite creates a normal project for each scenario from the untouched seed and
+creates published revisions, so run it only against disposable local development
+data.
 For a clean proof without touching the normal local stack, combine
 [`compose.yaml`](compose.yaml) with [`compose.e2e.yaml`](compose.e2e.yaml) under
 a different project name. It exposes the isolated Studio and Viewer at port
@@ -283,10 +297,17 @@ $env:PUBLIC_VIEWER_ORIGIN = "http://viewer.localhost:8081"
 docker compose -p steadymag-e2e -f compose.yaml -f compose.e2e.yaml up -d --build
 ```
 
-Bootstrap `http://studio.localhost:8081`, then set both E2E base URLs to the
-port-8081 Studio and Viewer origins before running the suite. Remove only that
-temporary stack afterward with the same `-p` and `-f` arguments followed by
-`down -v`; it does not target the normal local instance.
+The first browser run bootstraps this fresh stack itself. The default browser
+origins already point to port 8081, so run the suite directly:
+
+```powershell
+pnpm test:e2e
+```
+
+Remove only that temporary stack afterward with the same `-p` and `-f`
+arguments followed by `down -v`; it does not target the normal local instance.
+The 100-project library baseline and separate safe profiling stack are described
+in [`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).
 
 ## Canvas interaction contract
 

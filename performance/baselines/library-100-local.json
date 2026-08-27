@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-08-27T07:01:36.452Z",
+  "profileRunId": "profile-mtb6cjw0",
+  "environment": {
+    "baseUrl": "http://studio.localhost:8082",
+    "browser": "151.0.7922.34",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    },
+    "deviceScaleFactor": 1
+  },
+  "fixture": {
+    "projectCount": 100,
+    "projectComposition": "1 seeded Field Notes project plus 99 blank projects",
+    "cleanup": "docker compose -p steadymag-profile -f compose.yaml -f compose.profile.yaml down -v"
+  },
+  "timings": {
+    "libraryReadyAfterSignInMs": 360,
+    "fullScrollTraversalMs": 3922
+  },
+  "initial": {
+    "projectCardCount": 100,
+    "iframeElementCount": 100,
+    "resourceCount": 57,
+    "resourceTransferBytes": 643922,
+    "resourceInitiators": {
+      "script": 1,
+      "link": 1,
+      "fetch": 7,
+      "iframe": 48
+    },
+    "heapBytes": {
+      "used": 29400000,
+      "total": 37300000,
+      "limit": 3760000000
+    },
+    "longTaskCount": 0,
+    "longTaskDurationMs": 0
+  },
+  "afterScroll": {
+    "projectCardCount": 100,
+    "iframeElementCount": 100,
+    "resourceCount": 109,
+    "resourceTransferBytes": 643922,
+    "resourceInitiators": {
+      "script": 1,
+      "link": 1,
+      "fetch": 7,
+      "iframe": 100
+    },
+    "heapBytes": {
+      "used": 29400000,
+      "total": 37300000,
+      "limit": 3760000000
+    },
+    "longTaskCount": 0,
+    "longTaskDurationMs": 0
+  },
+  "cpu": {
+    "directBrowserCpuPercent": null,
+    "rationale": "The browser exposes no portable in-page CPU-percent API; the raw Playwright trace records browser work for inspection."
+  },
+  "traceFile": "library-100-local.trace.zip"
+}

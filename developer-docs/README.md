@@ -24,12 +24,15 @@ same pull request and explain the intentional decision in the commit/PR.
 | --- | --- | --- |
 | [Feature status](feature-status.md) | Implemented scope, boundaries, and acceptance probes | all packages |
 | [Architecture and runtime](architecture-and-runtime.md) | service boundaries, request paths, configuration, storage | `apps/app`, `apps/studio`, `packages/renderer`, `scripts/dev.mjs` |
+| [Refactor ownership map](architecture-ownership.md) | staged ownership boundaries and handoff rules | refactor target modules |
+| [Refactor decisions](decisions/README.md) | approved/deferred decisions that gate refactor phases | `refactor.md` D1–D5 |
 | [Document model and commands](document-model-and-commands.md) | persisted schema, validation, migrations, command semantics | `packages/document-model` |
 | [Workspace, pages, and publishing](workspace-pages-and-publishing.md) | library, collections, drafts, revisions, preview, public routes | `apps/studio/src/system-screen.tsx`, `apps/app/src/services/project-service.ts` |
 | [Canvas and layout](canvas-and-layout.md) | freeform editing, geometry, selection, guides, docks, preview/editor viewport rules | `apps/studio/src/canvas-editor.tsx`, `apps/studio/src/studio-app.tsx` |
 | [Text, typography, and colour](text-typography-and-colour.md) | WYSIWYG text, inline colour, type controls, shared colour picker/palette, local fonts | `packages/renderer/src/viewer-page.tsx`, `apps/studio/src/studio-app.tsx` |
 | [Media and backgrounds](media-and-backgrounds.md) | image/video ingestion, asset authorization, background controls, accessibility | `apps/app/src/services/asset-service.ts`, `packages/renderer/src/viewer-page.tsx` |
 | [Testing and operations](testing-and-operations.md) | local workflow, test layers, deployment and recovery constraints | root scripts, Compose files, tests |
+| [Workspace performance baseline](performance-baseline.md) | repeatable 100-project library evidence and safe profiling procedure | `scripts/profile-library.mjs`, `compose.profile.yaml` |
 
 ## Change checklist
 
@@ -39,7 +42,8 @@ same pull request and explain the intentional decision in the commit/PR.
    public Viewer all resolve the document with `@steadymag/renderer`.
 3. Add or adjust focused unit and/or browser coverage for behaviour changes.
 4. Update the relevant document above, `README.md` when onboarding behaviour
-   changes, and `plan.md` only when roadmap status changes.
+   changes, `plan.md` only when roadmap status changes, and a decision record
+   when a refactor gate or transition window changes.
 5. Run the checks appropriate to the affected boundary. See
    [Testing and operations](testing-and-operations.md).
 

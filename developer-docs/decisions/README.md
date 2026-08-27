@@ -1,0 +1,17 @@
+# Refactor decisions
+
+These records are the deliberate decisions that gate the Studio refactor in
+[`../../refactor.md`](../../refactor.md). They are not a description of features
+already implemented. The current implementation contract remains the documents
+listed in [`../README.md`](../README.md).
+
+| Record | Status | Gate |
+| --- | --- | --- |
+| [D1 — Text model](d1-text-model.md) | deferred; retain bounded v5 text | blocks Phase 5 text-adapter cutover and Phase 6 |
+| [D2 — History](d2-command-history.md) | approved | unblocks Phase 1 |
+| [D3 — Viewer runtime](d3-viewer-runtime.md) | approved for Phase 5 | blocks runtime implementation only |
+| [D4 — Browser proof isolation](d4-browser-proof-isolation.md) | approved and implemented for local proof | governs Phase 0 E2E work |
+| [D5 — Library thumbnails](d5-library-thumbnails.md) | deferred; baseline captured, no budget decision | blocks thumbnail work only |
+
+Update a record when its decision, evidence, compatibility window, or owner
+changes. Do not convert a deferred target into a current-architecture claim.
