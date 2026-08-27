@@ -14,6 +14,8 @@ export interface ViewerDocumentOptions {
   canonicalUrl: string;
   language?: string;
   preview?: boolean;
+  /** A content-hashed, same-origin browser runtime served by the App. */
+  viewerRuntimeUrl?: string;
 }
 
 export const renderViewerDocument = ({
@@ -23,8 +25,12 @@ export const renderViewerDocument = ({
   videoUrlFor,
   canonicalUrl,
   language = "en",
-  preview = false
+  preview = false,
+  viewerRuntimeUrl
 }: ViewerDocumentOptions): string => {
+  if (page.guides.scaleLayout && !viewerRuntimeUrl) {
+    throw new Error("A viewerRuntimeUrl is required to render a Scale Layout page.");
+  }
   const previewMeta = preview ? '<meta name="robots" content="noindex, nofollow">' : "";
   const pageMarkup = renderToStaticMarkup(
     <ViewerPage {...(assetUrlFor ? { assetUrlFor } : {})} {...(videoUrlFor ? { videoUrlFor } : {})} assets={assets} page={page} />
@@ -43,28 +49,10 @@ export const renderViewerDocument = ({
   </head>
   <body data-steadymag-viewer="true" data-preview="${preview}">
     ${pageMarkup}
-    ${page.guides.scaleLayout ? `<script>${layoutScaleScript}</script>` : ""}
+    ${page.guides.scaleLayout ? `<script type="module" src="${escapeHtml(viewerRuntimeUrl!)}"></script>` : ""}
   </body>
 </html>`;
 };
-
-const layoutScaleScript = `(() => {
-  const update = () => {
-    document.querySelectorAll('.sm-viewer.is-layout-scaled').forEach((viewer) => {
-      const width = Number(viewer.dataset.canvasWidth);
-      const height = Number(viewer.dataset.canvasHeight);
-      const limit = Number(viewer.dataset.scaleLimit);
-      if (!(width > 0) || !(height > 0) || !(limit > 0)) return;
-      const fit = Math.min(viewer.clientWidth / width, viewer.clientHeight / height);
-      const scale = Math.max(.001, Math.min(fit, limit / Math.max(width, height)));
-      viewer.style.setProperty('--sm-layout-scale', String(scale));
-      viewer.style.setProperty('--sm-scaled-canvas-width', (width * scale) + 'px');
-      viewer.style.setProperty('--sm-scaled-canvas-height', (height * scale) + 'px');
-    });
-  };
-  window.addEventListener('resize', update, { passive: true });
-  update();
-})();`;
 
 const escapeHtml = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");

@@ -97,6 +97,9 @@ textarea { min-height: 92px; resize: vertical; }
 .editor-visually-hidden { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .editor-canvas-column { position: absolute; inset: 0; min-width: 0; background: transparent; }
 .editor-canvas-surface { position: absolute; inset: 0; display: flex; min-width: 0; }
+.editor-canvas-loading { flex: 1; display: grid; place-items: center; align-content: center; gap: 10px; color: #4f4f4c; font-size: 13px; text-align: center; }
+.editor-canvas-loading p { margin: 0; }
+.editor-canvas-loading button { min-height: 30px; padding: 6px 12px; }
 
 .canvas-editor-shell { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 0 90px; }
 .canvas-editor-shell > .canvas-editor-background { position: fixed; inset: 0; z-index: 0; min-width: 0; min-height: 0; }

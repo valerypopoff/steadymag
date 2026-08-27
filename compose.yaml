@@ -56,11 +56,11 @@ services:
         condition: service_healthy
 
   caddy:
-    image: caddy:2.10-alpine
+    build:
+      context: .
+      dockerfile: Caddy.Dockerfile
     ports:
       - "80:80"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:
       app:
         condition: service_healthy

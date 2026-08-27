@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "entry": "index.html",
+  "maximumInitialJavaScriptBytes": 500000,
+  "maximumInitialCssBytes": 75000,
+  "rationale": "Initial Studio navigation must remain below the historical 500 kB JavaScript warning and the latest documented 54.17 kB CSS measurement. Canvas is a real deferred route boundary; its bytes are not counted here."
+}

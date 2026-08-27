@@ -24,9 +24,9 @@ import {
 import {
   PageBackground,
   type AssetUrlFor,
-  type TextEditorValue,
   type VideoUrlFor,
-  ViewerPage,
+  ViewerCanvas,
+  ViewerWidget,
   viewerPageCss
 } from "@steadymag/renderer/viewer-page";
 
@@ -66,6 +66,13 @@ import {
   canvasContentBounds,
   canvasWorkAreaFor
 } from "./canvas-viewport.js";
+import {
+  EditableTextWidget,
+  isResolvedTextWidget,
+  placeTextCaretFromPoint,
+  sameTextEditorValue,
+  type TextEditorValue
+} from "./editable-text.js";
 
 export interface CanvasEditorProps {
   assets: AssetRenderContext;
@@ -347,7 +354,7 @@ export const CanvasEditor = ({
     if (!target || !editTarget) return;
     const frame = requestAnimationFrame(() => {
       target.focus({ preventScroll: true });
-      placeCaretFromPoint(target, editTarget.clientX, editTarget.clientY);
+      placeTextCaretFromPoint(target, editTarget.clientX, editTarget.clientY);
     });
     return () => cancelAnimationFrame(frame);
   }, [editingTextWidgetId]);
@@ -962,15 +969,12 @@ export const CanvasEditor = ({
   };
 
   const textEditor = editingTextWidgetId === null ? undefined : {
-    widgetId: editingTextWidgetId,
     onCancel: cancelTextEditing,
     onCommit: finishTextEditing,
     onInput: (value: TextEditorValue): void => {
       textEditDraftRef.current = value;
     }
   };
-  const textEditorProps = textEditor ? { textEditor } : {};
-
   return (
     <div className="canvas-editor-shell">
       <style>{viewerPageCss(renderedPage)}</style>
@@ -1010,16 +1014,21 @@ export const CanvasEditor = ({
                 transform: `scale(${effectiveZoom})`
               }}
             >
-              <ViewerPage
+              <ViewerCanvas
                 assetUrlFor={assetUrlFor}
                 assets={assets}
                 className="canvas-editor-viewer"
                 includeBackground={false}
                 page={renderedPage}
                 scaleToViewport={false}
-                {...textEditorProps}
                 videoUrlFor={videoUrlFor}
-              />
+              >
+                {renderedPage.widgets.map((widget) => (
+                  textEditor && widget.id === editingTextWidgetId && isResolvedTextWidget(widget)
+                    ? <EditableTextWidget editor={textEditor} key={widget.id} widget={widget} />
+                    : <ViewerWidget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} widget={widget} />
+                ))}
+              </ViewerCanvas>
               <GuideOverlay page={renderedPage} />
               <div
                 aria-busy={disabled || isCommitting || gesture !== null}
@@ -1239,41 +1248,5 @@ const keyDelta = (key: string, increment: number): CanvasPoint | null => {
 const isEditableTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-
-const sameTextEditorValue = (left: TextEditorValue, right: TextEditorValue): boolean =>
-  left.text === right.text &&
-  left.colorRanges.length === right.colorRanges.length &&
-  left.colorRanges.every((range, index) => {
-    const other = right.colorRanges[index];
-    return other !== undefined && range.start === other.start && range.end === other.end && range.color === other.color;
-  });
-
-const placeCaretFromPoint = (element: HTMLElement, clientX: number, clientY: number): void => {
-  const ownerDocument = element.ownerDocument as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-    caretRangeFromPoint?: (x: number, y: number) => Range | null;
-  };
-  const selection = ownerDocument.defaultView?.getSelection();
-  if (!selection) return;
-
-  let range: Range | null = null;
-  const position = ownerDocument.caretPositionFromPoint?.(clientX, clientY);
-  if (position && element.contains(position.offsetNode)) {
-    range = ownerDocument.createRange();
-    range.setStart(position.offsetNode, position.offset);
-    range.collapse(true);
-  } else {
-    const candidate = ownerDocument.caretRangeFromPoint?.(clientX, clientY) ?? null;
-    if (candidate && element.contains(candidate.commonAncestorContainer)) range = candidate;
-  }
-
-  if (!range) {
-    range = ownerDocument.createRange();
-    range.selectNodeContents(element);
-    range.collapse(false);
-  }
-  selection.removeAllRanges();
-  selection.addRange(range);
-};
 
 const formatPixelValue = (value: number): string => new Intl.NumberFormat("en-US").format(Math.round(value));

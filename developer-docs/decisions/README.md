@@ -7,9 +7,9 @@ listed in [`../README.md`](../README.md).
 
 | Record | Status | Gate |
 | --- | --- | --- |
-| [D1 — Text model](d1-text-model.md) | deferred; retain bounded v5 text | blocks Phase 5 text-adapter cutover and Phase 6 |
+| [D1 — Text model](d1-text-model.md) | retained bounded v5 text | Phase 5 adapter complete; Phase 6 is not applicable |
 | [D2 — History](d2-command-history.md) | implemented; legacy decoder transition remains | Phase 1 complete; governs removal gate |
-| [D3 — Viewer runtime](d3-viewer-runtime.md) | approved for Phase 5 | blocks runtime implementation only |
+| [D3 — Viewer runtime](d3-viewer-runtime.md) | implemented | governs the manifest, App route, cache, and CSP contract |
 | [D4 — Browser proof isolation](d4-browser-proof-isolation.md) | approved and implemented for local proof | governs Phase 0 E2E work |
 | [D5 — Library thumbnails](d5-library-thumbnails.md) | deferred; baseline captured, no budget decision | blocks thumbnail work only |
 

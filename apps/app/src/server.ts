@@ -6,11 +6,13 @@ import { AuthService } from "./services/auth-service.js";
 import { AssetService } from "./services/asset-service.js";
 import { ProjectService } from "./services/project-service.js";
 import { S3ObjectStorage } from "./storage/object-storage.js";
+import { loadViewerRuntimeAsset } from "./viewer-runtime-asset.js";
 
 const connectionString = requiredEnvironment("DATABASE_URL");
 const sessionSecret = requiredEnvironment("SESSION_SECRET");
 const port = Number(process.env.APP_PORT ?? "3000");
 const { db, pool } = createDatabase(connectionString);
+const viewerRuntime = await loadViewerRuntimeAsset();
 const assets = new AssetService(new PostgresAssetRepository(db), new S3ObjectStorage({
   endpoint: requiredEnvironment("S3_ENDPOINT"),
   region: process.env.S3_REGION ?? "us-east-1",
@@ -26,7 +28,8 @@ const app = await createApp({
   projects: new ProjectService(new PostgresProjectRepository(db), assets),
   sessionSecret,
   cookieSecure: process.env.COOKIE_SECURE === "true",
-  publicViewerOrigin: process.env.PUBLIC_VIEWER_ORIGIN ?? "http://viewer.localhost"
+  publicViewerOrigin: process.env.PUBLIC_VIEWER_ORIGIN ?? "http://viewer.localhost",
+  viewerRuntime
 });
 
 const stop = async (): Promise<void> => {

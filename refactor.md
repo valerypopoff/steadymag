@@ -3,12 +3,12 @@
 **Status:** Phases 0–3 are implemented and locally verified on `develop` as of
 2026-08-27. Phase 4 has delivered its shared primitives and the Pages, Layers,
 Preview, and widget-inspector migrations; the Guides, Background/media, and
-Text control panel migrations remain planned work within Phase 4. The latest
-integrated checkpoint passed `npm run typecheck`, 109 unit tests, and all 17
-Playwright scenarios; it also covers outside-release/cancellation lifecycle
-for the shared colour and image-opacity controls. The Phase 1 legacy
-`restore-document` decoder is intentionally retained for its documented
-compatibility window; Phases 5–8 remain planned.
+Text control panel migrations remain explicitly deferred within that phase,
+rather than being implied complete. Phase 5 is implemented with its final
+runtime deployment safeguards, Phase 6 is not applicable because D1 retains
+bounded v5 text, and Phase 7 is implemented to its available evidence boundary.
+The Phase 1 legacy `restore-document` decoder is intentionally retained for its
+documented compatibility window.
 
 This is an implementation plan, not a claim that the target architecture
 already exists. `developer-docs/` remains the contract for current behaviour;
@@ -46,11 +46,11 @@ for the same user mutation.
 | Domain command types and HTTP schemas are duplicated. | `packages/document-model/src/commands.ts` defines `ProjectCommand`; `apps/app/src/app.ts` independently defines each TypeBox command body. | Make the document-model package own command schemas and types; keep HTTP envelopes in the App. |
 | Undo/redo uses complete document replacement. | The `restore-document` command is in the model, App schema, and Studio history path. | Replace it only after inverse command batches are fully characterized. This is coupling/payload debt, not an authorization vulnerability: normal workspace and expected-version checks still apply. |
 | Selection and chrome can temporarily disagree. | `widgetId` and `selectedWidgetIds` are independent Studio state and are reconciled in an effect; panels/trays/preview each have separate state. | Model selection atomically and document valid combinations of chrome state. |
-| Renderer presentation and editor-only DOM logic are mixed. | `packages/renderer/src/viewer-page.tsx` renders output and contains `contentEditable` serialization helpers. | Separate pure rendering from Studio's editable-text adapter while retaining one visual widget renderer. |
-| Scale calculation is duplicated. | `layoutScaleFor()` is used by Canvas; `viewer-document.tsx` contains an independent inline browser formula. | Build a small browser viewer runtime from the shared pure scaling module; do not attempt to import TypeScript directly from generated HTML. |
-| Project-card iframes are an evidence-led performance decision. | `system-screen.tsx` renders lazy `/api/preview/...` iframes; the first clean 100-project baseline is recorded under `performance/baselines/`. | Keep the current delivery until an agreed budget is exceeded; do not add thumbnails from this diagnostic alone. The recorded post-sign-in status time is not a generic TTI claim. |
-| The roadmap is ambiguous about actual versus target technologies. | `plan.md` calls Zustand and ProseMirror selected while neither is installed; current developer docs correctly describe a bounded `contentEditable` text model. | Resolve each technology through a decision record; never describe an uninstalled target as current architecture. |
-| Local Compose handling has one drift seam. | `dev`/`dev:stop` share Compose fallback logic, while `dev:services` invokes `docker compose` directly. | Route all three scripts through the same resolver as a small operational fix. |
+| Renderer presentation and editor-only DOM logic were mixed. | Phase 5 extracted static page/background/widget output under `packages/renderer/src/` and `apps/studio/src/editable-text.tsx` owns editable DOM. | Keep rendering presentation-only; do not reintroduce Studio callbacks or selection state. |
+| Scale calculation was duplicated. | Phase 5 builds the content-hashed `viewer-runtime` from the shared `layoutScaleFor()` rule; static documents no longer embed a formula. | Keep manifest lookup, App route, CSP, cache, and runtime artifact deployed together. |
+| Project-card iframes are an evidence-led performance decision. | `system-screen.tsx` still renders lazy `/api/preview/...` iframes; Phase 7 re-profiled the clean 100-project fixture. | Keep the current delivery until an agreed budget is exceeded; do not add thumbnails from this diagnostic alone. The recorded post-sign-in status time is not a generic TTI claim. |
+| The roadmap must distinguish current and conditional technologies. | D1 retains bounded v5 text; ProseMirror is neither installed nor selected. | Keep Phase 6 not applicable unless a replacement D1 is backed by a rich-text prototype. |
+| Local Compose handling had one drift seam. | `dev`, `dev:services`, and `dev:stop` now use `developmentComposeArgs()` and one executable resolver. | Keep lifecycle arguments centralized and test the supported plugin/standalone forms. |
 
 At initial audit the full E2E suite was deliberately not run because it required
 a hand-bootstrapped mutable stack. Phase 0 replaced that setup with a guarded
@@ -542,8 +542,10 @@ provided its characterization test remains in place.
   change breaks cancellation or scrolling, restore only that DOM adapter while
   retaining the focused contract test; do not reintroduce duplicate geometry or
   viewport helpers.
-- Latest checkpoint: `npm run typecheck`, `npm run test:unit` (109 tests),
-  `npx playwright test` (17 scenarios), and `git diff --check` pass.
+- Phase 3 checkpoint: `npm run typecheck`, `npm run test:unit` (109 tests),
+  `npx playwright test` (17 scenarios), and `git diff --check` passed. Later
+  phase checkpoints are recorded in their own outcomes; do not treat this
+  historical count as the current suite total.
 
 ### Phase 4 — Studio primitives and feature ownership
 
@@ -666,6 +668,31 @@ mismatched static assets. Immutable published revisions remain readable.
   Viewer at normal and Scale Layout sizes.
 - The renderer has no editor selection, pointer, or persistence policy.
 
+**Phase outcome — 2026-08-27 (implemented and verified)**
+
+- `ViewerPage` now composes separate page-background, Text, Shape, Picture,
+  URL, style, CSS, and widget-dispatch modules. The static renderer has no
+  editable-DOM callbacks or selection policy.
+- `EditableTextWidget` is Studio-only and owns bounded v5 `contentEditable`
+  serialization, range offsets, caret placement, plain-text paste, and edit
+  commit/cancel callbacks while reusing the static Text styles and colour spans.
+- The renderer Vite build emits a 1.14 kB content-hashed Viewer runtime. The
+  App resolves it from the manifest, serves exactly that asset with immutable
+  cache/MIME/CSP policy, and fails closed for a Scale Layout page if the release
+  artifact is incomplete. Initial scale is synchronous; resize updates are
+  animation-frame coalesced.
+- The runtime build forces dynamic imports to inline into that manifest-selected
+  module. This preserves the App's intentionally narrow asset route: a new
+  runtime dependency cannot silently produce an unserved sibling chunk. The
+  manifest loader rejects escaped paths and non-file entries, while Studio's
+  Vite proxy preserves the same runtime URL for authenticated Preview in local
+  development.
+- Full disposable-stack browser proof exercised Canvas, Preview, public Viewer,
+  and Scale Layout. A production-like App image also proved the ESM package
+  resolver seam; the App uses `import.meta.resolve()`, not CommonJS resolution.
+  The completed source/artifact verification passed `pnpm typecheck`, 122 unit
+  tests, `pnpm build:report`, and all 17 browser scenarios.
+
 ### Phase 6 — Conditional rich-text migration
 
 This phase runs only if D1 chooses ProseMirror.
@@ -724,6 +751,14 @@ read the new draft schema.
   output are parity-tested.
 - `plan.md` and developer docs record the real installed text architecture.
 
+**Phase outcome — 2026-08-27 (not applicable)**
+
+D1 retains the bounded v5 plain-string plus inline-colour-range model. No
+ProseMirror package, v6 document schema, migration, dual reader/writer, or
+rich-text persistence path was introduced. Phase 5 moved the bounded adapter to
+its proper Studio boundary; future rich text requires a new D1 decision and the
+full migration plan above.
+
 ### Phase 7 — Evidence-led performance and operations improvements
 
 **Implementation plan**
@@ -776,6 +811,29 @@ never roll back durable document data to solve a display or tooling regression.
 - No Vite Studio-entry warning remains, and a slow panel cannot block initial
   workspace navigation.
 - `dev`, `dev:services`, and `dev:stop` choose the same supported Compose form.
+
+**Phase outcome — 2026-08-27 (implemented to the available evidence boundary)**
+
+- The fresh isolated 100-project profile recorded 100 card/iframe elements, 48
+  initial preview requests, 100 after a full scroll, 643,932 transferred bytes,
+  no long tasks, a 242 ms status-ready measurement, and a 4,033 ms scripted
+  scroll traversal. No numerical thumbnail budget exists or is breached, so no
+  thumbnail/derivative worker or second renderer was added.
+- Canvas is dynamically imported after opening a project. The initial Studio
+  route has an emitted-manifest report and enforced 500,000-byte JS / 75,000-byte
+  CSS limits; the current build is below both. The Canvas chunk is excluded from
+  that initial-entry budget by the real route boundary; its load boundary shows
+  a visible fallback and offers an editor reload if a chunk cannot load.
+- `scripts/docker-compose-command.mjs` is the sole local Compose resolver for
+  `dev`, `dev:services`, and `dev:stop`, with isolated unit coverage. Caddy now
+  bakes its configuration into `Caddy.Dockerfile`, preventing a proxy-only
+  deploy from retaining stale Viewer-runtime routes.
+- The final Phase 7 verification keeps the generated Studio entry at 399,700 B
+  JavaScript and 54,174 B CSS, under the checked-in 500,000 B / 75,000 B
+  budgets. `pnpm typecheck`, the full 122-test unit suite, and all 17 isolated
+  browser scenarios passed with the final runtime artifact in place.
+- Cold/warm cache changes and thumbnail derivatives remain intentionally
+  unimplemented because neither is justified by the measured baseline.
 
 ## Cross-cutting verification matrix
 

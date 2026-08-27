@@ -251,7 +251,7 @@ it impossible.
 | Language/build | TypeScript on the current Node.js LTS; `pnpm` workspaces | One language across editor, renderer, API and worker; broad Docker/native-media ecosystem. |
 | Studio | React + Vite; DOM/CSS artboard; React session/history state | The editor is a complex client application, not a server-rendered marketing site. DOM/CSS preserves the browser behaviors designers are authoring. Zustand remains a future option only if measured subscription pressure justifies it. |
 | Text | Bounded v5 text: plain text plus inline colour ranges | This is the implemented model. A small ProseMirror schema is conditional future work, requiring an approved rich-text need and versioned migration before installation. |
-| Shared rendering | One React renderer package used by the Studio preview iframe and public Viewer; later by the static exporter | Eliminates preview/published drift; never make the canvas editor a second renderer. |
+| Shared rendering | Presentation-only React renderer used by Canvas, Studio Preview, and public Viewer; content-hashed Viewer runtime for browser Scale Layout | Eliminates preview/published drift while keeping editable DOM and Studio interaction outside the renderer. |
 | API | Fastify + TypeBox/JSON Schema | Typed, schema-validated HTTP APIs and a small extensible Node service. |
 | Persistence | PostgreSQL + Drizzle migrations; JSONB project document plus relational metadata | PostgreSQL is available, gives durable revision/domain/form metadata, and avoids a second document database. |
 | Asynchronous work | Separate Node worker using pg-boss | PostgreSQL-backed reliable jobs for media, export, and maintenance work; publishing itself is a short database transaction, so no queue is required to make a revision live. |
@@ -1684,7 +1684,7 @@ only when loading/performance measurements justify that operational cost.
 
 **Measured baseline (2026-08-27):** a clean 100-project workspace has 100 card
 iframe elements, makes 48 preview-frame requests in the settled initial window
-and 100 after a complete scroll traversal, and reached its loaded library status in 360 ms on
+and 100 after a complete scroll traversal, and reached its loaded library status in 242 ms on
 the documented local Playwright profile. This is diagnostic evidence, not an
 agreed budget or an automatic reason to introduce thumbnail generation; see
 [`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).

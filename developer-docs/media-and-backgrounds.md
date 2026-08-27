@@ -80,4 +80,5 @@ Picture alt fields.
 - object-storage adapter: `apps/app/src/storage/object-storage.ts`
 - HTTP authorization/streaming: `apps/app/src/app.ts`
 - picker UI: `apps/studio/src/studio-app.tsx`
-- shared background/Picture rendering: `packages/renderer/src/viewer-page.tsx`
+- shared background/Picture rendering: `packages/renderer/src/page-background.tsx`
+  and `packages/renderer/src/picture-widget.tsx`

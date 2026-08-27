@@ -6,8 +6,9 @@
   "packageManager": "pnpm@10.10.0",
   "scripts": {
     "build": "pnpm -r build",
+    "build:report": "pnpm build && node scripts/build-report.mjs",
     "dev": "node --env-file-if-exists=.env.development scripts/dev.mjs",
-    "dev:services": "docker compose -p steadymag-dev -f compose.dev.yaml up -d --wait",
+    "dev:services": "node scripts/dev-services.mjs",
     "dev:stop": "node scripts/dev-stop.mjs",
     "test": "pnpm -r test",
     "test:unit": "vitest run --config vitest.config.ts",

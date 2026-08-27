@@ -12,10 +12,11 @@ import {
   DocumentValidationError,
   ProjectCommandBatchSchema,
   type ProjectCommand,
-  type LayoutName
+  type LayoutName,
+  type ResolvedPage
 } from "@steadymag/document-model";
 import { fontCatalog } from "@steadymag/font-catalog";
-import { renderViewerDocument } from "@steadymag/renderer";
+import { renderViewerDocument, type ViewerDocumentOptions } from "@steadymag/renderer";
 
 import {
   AuthenticationError,
@@ -31,6 +32,7 @@ import {
   ProjectValidationError
 } from "./services/project-service.js";
 import { AssetService, AssetValidationError } from "./services/asset-service.js";
+import type { ViewerRuntimeAsset } from "./viewer-runtime-asset.js";
 
 const SESSION_COOKIE = "steadymag_session";
 const require = createRequire(import.meta.url);
@@ -60,6 +62,8 @@ export interface AppDependencies {
   sessionSecret: string;
   cookieSecure: boolean;
   publicViewerOrigin: string;
+  /** Omitted only by narrow unit tests that never render Scale Layout. */
+  viewerRuntime?: ViewerRuntimeAsset;
 }
 
 export const createApp = async (dependencies: AppDependencies): Promise<FastifyInstance> => {
@@ -118,6 +122,16 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       licenseUrl: asset.font.licenseUrl,
       sha256: asset.font.sha256
     };
+  });
+
+  app.get("/viewer-runtime/:assetName", async (request, reply) => {
+    const { assetName } = request.params as { assetName: string };
+    const runtime = dependencies.viewerRuntime;
+    if (!runtime || assetName !== runtime.fileName) {
+      return reply.code(404).send({ error: "Viewer runtime asset was not found in this deployment." });
+    }
+    reply.header("cache-control", "public, max-age=31536000, immutable");
+    return reply.type("application/javascript; charset=utf-8").send(createReadStream(runtime.filePath));
   });
 
   app.get("/api/bootstrap-available", async () => ({ available: await dependencies.auth.canBootstrap() }));
@@ -295,7 +309,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       pageSlug,
       layout
     });
-    return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
+    return renderViewerResponse(reply, page, dependencies.viewerRuntime, {
       page,
       assets,
       assetUrlFor: privateAssetUrl,
@@ -303,7 +317,7 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       canonicalUrl: `${requestOrigin(request)}/api/preview/${projectId}/${pageSlug}`,
       language: project.draftDocument.settings.language,
       preview: true
-    }));
+    });
   });
 
   app.get("/p/:projectSlug", async (request, reply) => {
@@ -313,14 +327,14 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       pageSlug: "index",
       layout: normalizeLayout((request.query as { layout?: string }).layout)
     });
-    return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
+    return renderViewerResponse(reply, published.page, dependencies.viewerRuntime, {
       page: published.page,
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
       videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}`,
       language: published.revision.document.settings.language
-    }));
+    });
   });
 
   app.get("/p/:projectSlug/:pageSlug", async (request, reply) => {
@@ -330,14 +344,14 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
       pageSlug,
       layout: normalizeLayout((request.query as { layout?: string }).layout)
     });
-    return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
+    return renderViewerResponse(reply, published.page, dependencies.viewerRuntime, {
       page: published.page,
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
       videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
       language: published.revision.document.settings.language
-    }));
+    });
   });
 
   app.get("/media/:assetVersionId/:width.webp", async (request, reply) => {
@@ -397,6 +411,36 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
 const normalizeLayout = (value: string | undefined): LayoutName => value === "mobile" ? "mobile" : "desktop";
 
 const requestOrigin = (request: FastifyRequest): string => `${request.protocol}://${request.headers.host ?? "localhost"}`;
+
+const viewerContentSecurityPolicy = [
+  "default-src 'self'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "media-src 'self'",
+  "font-src 'self'",
+  "frame-ancestors 'self'"
+].join("; ");
+
+const renderViewerResponse = (
+  reply: FastifyReply,
+  page: ResolvedPage,
+  viewerRuntime: ViewerRuntimeAsset | undefined,
+  options: Omit<ViewerDocumentOptions, "viewerRuntimeUrl">
+) => {
+  if (page.guides.scaleLayout && !viewerRuntime) {
+    return reply.code(503).send({
+      error: "Viewer Scale Layout is unavailable because this App deployment is missing its content-hashed runtime asset. Rebuild and deploy the App artifact together with @steadymag/renderer."
+    });
+  }
+  reply.header("content-security-policy", viewerContentSecurityPolicy);
+  return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
+    ...options,
+    ...(page.guides.scaleLayout ? { viewerRuntimeUrl: viewerRuntime!.url } : {})
+  }));
+};
 
 const parseVariantWidth = (value: string): number => {
   const width = Number(value);

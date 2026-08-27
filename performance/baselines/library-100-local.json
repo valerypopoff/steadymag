@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "capturedAt": "2026-08-27T07:01:36.452Z",
-  "profileRunId": "profile-mtb6cjw0",
+  "capturedAt": "2026-08-27T13:29:18.608Z",
+  "profileRunId": "profile-mtbk75sa",
   "environment": {
     "baseUrl": "http://studio.localhost:8082",
     "browser": "151.0.7922.34",
@@ -18,14 +18,14 @@
     "cleanup": "docker compose -p steadymag-profile -f compose.yaml -f compose.profile.yaml down -v"
   },
   "timings": {
-    "libraryReadyAfterSignInMs": 360,
-    "fullScrollTraversalMs": 3922
+    "libraryReadyAfterSignInMs": 242,
+    "fullScrollTraversalMs": 4033
   },
   "initial": {
     "projectCardCount": 100,
     "iframeElementCount": 100,
     "resourceCount": 57,
-    "resourceTransferBytes": 643922,
+    "resourceTransferBytes": 643932,
     "resourceInitiators": {
       "script": 1,
       "link": 1,
@@ -33,7 +33,7 @@
       "iframe": 48
     },
     "heapBytes": {
-      "used": 29400000,
+      "used": 27600000,
       "total": 37300000,
       "limit": 3760000000
     },
@@ -44,7 +44,7 @@
     "projectCardCount": 100,
     "iframeElementCount": 100,
     "resourceCount": 109,
-    "resourceTransferBytes": 643922,
+    "resourceTransferBytes": 643932,
     "resourceInitiators": {
       "script": 1,
       "link": 1,
@@ -52,7 +52,7 @@
       "iframe": 100
     },
     "heapBytes": {
-      "used": 29400000,
+      "used": 27600000,
       "total": 37300000,
       "limit": 3760000000
     },

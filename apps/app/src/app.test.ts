@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
 
 import type { AuthService, SessionIdentity } from "./services/auth-service.js";
 import type { ProjectService } from "./services/project-service.js";
 import { createApp } from "./app.js";
 import { createFieldNotesDocument } from "@steadymag/test-fixtures";
-import type { ProjectCommand } from "@steadymag/document-model";
+import { resolvePage, type ProjectCommand } from "@steadymag/document-model";
 import type { AssetService } from "./services/asset-service.js";
 
 const identity: SessionIdentity = {
@@ -14,6 +15,70 @@ const identity: SessionIdentity = {
 };
 
 describe("App command request validation", () => {
+  it("serves the hashed Viewer runtime immutably and links it only for Scale Layout pages", async () => {
+    const document = createFieldNotesDocument();
+    document.pages[0]!.guides.scaleLayout = true;
+    const runtime = {
+      fileName: "viewer-runtime-test.js",
+      filePath: fileURLToPath(new URL("./app.ts", import.meta.url)),
+      url: "/viewer-runtime/viewer-runtime-test.js"
+    };
+    const app = await createApp({
+      auth: {} as AuthService,
+      assets: {} as AssetService,
+      projects: {
+        resolvePublished: async () => ({
+          page: resolvePage(document, "index", "desktop"),
+          assets: {},
+          revision: { document }
+        })
+      } as unknown as ProjectService,
+      sessionSecret: "test-session-secret",
+      cookieSecure: false,
+      publicViewerOrigin: "http://viewer.localhost",
+      viewerRuntime: runtime
+    });
+
+    try {
+      const viewer = await app.inject({ method: "GET", url: "/p/field-notes" });
+      expect(viewer.statusCode).toBe(200);
+      expect(viewer.headers["content-security-policy"]).toContain("script-src 'self'");
+      expect(viewer.body).toContain('<script type="module" src="/viewer-runtime/viewer-runtime-test.js"></script>');
+
+      const asset = await app.inject({ method: "GET", url: "/viewer-runtime/viewer-runtime-test.js" });
+      expect(asset.statusCode).toBe(200);
+      expect(asset.headers["content-type"]).toContain("application/javascript");
+      expect(asset.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+
+      const missing = await app.inject({ method: "GET", url: "/viewer-runtime/not-the-manifest-asset.js" });
+      expect(missing.statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+
+    const missingRuntimeApp = await createApp({
+      auth: {} as AuthService,
+      assets: {} as AssetService,
+      projects: {
+        resolvePublished: async () => ({
+          page: resolvePage(document, "index", "desktop"),
+          assets: {},
+          revision: { document }
+        })
+      } as unknown as ProjectService,
+      sessionSecret: "test-session-secret",
+      cookieSecure: false,
+      publicViewerOrigin: "http://viewer.localhost"
+    });
+    try {
+      const unavailable = await missingRuntimeApp.inject({ method: "GET", url: "/p/field-notes" });
+      expect(unavailable.statusCode).toBe(503);
+      expect(unavailable.json().error).toContain("missing its content-hashed runtime asset");
+    } finally {
+      await missingRuntimeApp.close();
+    }
+  });
+
   it("exposes the authenticated workspace library and collection mutations", async () => {
     const document = createFieldNotesDocument();
     const now = new Date("2026-08-23T10:00:00.000Z");

@@ -10,10 +10,40 @@
 | `packages/renderer` | deterministic resolved-page HTML/CSS for Canvas, Preview, and public Viewer | persistence, authentication, selection/handles |
 | `packages/font-catalog` | reviewed local font metadata and locked asset licensing | runtime font discovery or remote requests |
 
-The key parity rule is: Studio overlays authoring state over a `ViewerPage`; it
-does not reimplement the published page. Any presentational change that must be
-visible in Canvas, Preview, and public output belongs in the shared renderer or
-resolved document model.
+The key parity rule is: Studio composes its authoring overlays around a
+`ViewerCanvas` and shared static widgets; it uses the Studio text adapter only
+for the actively edited Text widget. It does not reimplement the published
+page. Any presentational change that must be visible in Canvas, Preview, and
+public output belongs in the shared renderer or resolved document model.
+
+## Viewer runtime delivery
+
+`packages/renderer` is presentation-only. `ViewerPage` composes the page shell,
+background, dispatcher, and Text/Shape/Picture output; `ViewerDocument` emits
+the static public document. Studio supplies authoring overlays and its
+`editable-text.tsx` adapter at the composition seam, so no `contentEditable`,
+DOM selection, clipboard, pointer, or persistence behavior reaches Preview or
+public Viewer markup.
+
+When Desktop Scale Layout is enabled, the renderer build writes a manifest for
+the content-hashed browser entry in `packages/renderer/dist/static/`. At App
+startup `viewer-runtime-asset.ts` resolves exactly that manifest entry. The App
+then renders a same-origin module URL, serves only that exact file from
+`/viewer-runtime/:assetName` with `application/javascript` and one-year
+immutable caching, and sets a Viewer CSP that permits same-origin scripts only.
+Missing runtime assets make Scale Layout rendering fail closed with a diagnostic
+instead of falling back to a second inline formula. The runtime applies the
+shared `layoutScaleFor()` rule synchronously on initial markup and coalesces
+future resize updates with `requestAnimationFrame`.
+
+The runtime build enforces one self-contained browser entry. This matches the
+App's deliberately narrow serving policy: a future runtime dependency cannot
+silently emit a second chunk that has no manifest-registered public route.
+
+The Studio Vite development server proxies `/viewer-runtime/*` alongside its
+existing App routes. Authenticated Preview HTML is served through that Vite
+origin during `npm run dev`, so this proxy preserves the same-origin module URL
+and prevents Scale Layout Preview from receiving the Studio HTML fallback.
 
 ## Request and mutation flow
 
@@ -94,3 +124,6 @@ hostnames. See [Testing and operations](testing-and-operations.md).
 - Studio composition and chrome: `apps/studio/src/studio-app.tsx`
 - shared visual output: `packages/renderer/src/viewer-page.tsx` and
   `packages/renderer/src/viewer-document.tsx`
+- Viewer scale artifact and route: `packages/renderer/src/viewer-runtime.ts`,
+  `packages/renderer/viewer-runtime.vite.config.ts`, and
+  `apps/app/src/viewer-runtime-asset.ts`

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { findDockerCompose } from "./docker-compose-command.mjs";
+import { developmentComposeArgs, findDockerCompose } from "./docker-compose-command.mjs";
 
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const useWindowsShell = process.platform === "win32";
@@ -30,7 +30,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 try {
-  await runChecked(dockerCompose.command, [...dockerCompose.args, "-p", "steadymag-dev", "-f", "compose.dev.yaml", "up", "-d", "--wait"], "Starting development services");
+  await runChecked(dockerCompose.command, [...dockerCompose.args, ...developmentComposeArgs("up", "-d", "--wait")], "Starting development services");
   await runChecked(pnpm, ["-r", "--workspace-concurrency=1", "build"], "Building workspace dependencies");
   await runChecked(pnpm, ["--filter", "@steadymag/app", "db:migrate"], "Applying database migrations");
 

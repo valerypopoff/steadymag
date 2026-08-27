@@ -201,6 +201,11 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
     const bounds = shell.getBoundingClientRect();
     return { bottom: bounds.bottom };
   });
+  // A height save disables the handle until its write boundary settles. The
+  // status/version assertion above proves the command response, while this
+  // wait proves the next user gesture can actually begin before we send raw
+  // mouse events at the bottom-edge auto-scroll affordance.
+  await expect(heightHandle).toBeEnabled();
   const edgeDragHandle = await heightHandle.boundingBox();
   expect(edgeDragHandle).not.toBeNull();
   await page.mouse.move(edgeDragHandle!.x + edgeDragHandle!.width / 2, edgeDragHandle!.y + edgeDragHandle!.height / 2);

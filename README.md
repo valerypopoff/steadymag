@@ -195,13 +195,18 @@ media through the App, so Canvas, Preview, and published pages use the same
 shared renderer with context-appropriate media URLs. The public Viewer routes
 only published pages and public variants; control-plane paths return `404`, and
 the Viewer never reads drafts.
+For Scale Layout, static Viewer HTML loads a content-hashed, same-origin runtime
+artifact that applies the renderer's shared scale calculation on initial load
+and resize; it contains no Studio controls or draft access.
 Studio's hashed build assets instead use `/studio-assets/*`; keeping that
 namespace separate from `/media/*` prevents the authenticated Studio bundle
 from colliding with project media at the reverse proxy.
 
 This checked-in Caddyfile is a **local-development** configuration: it serves
 plain HTTP for the reserved `.localhost` hosts so the Studio can be tried
-without DNS or certificates. Before exposing an instance, configure Caddy for
+without DNS or certificates. `Caddy.Dockerfile` bakes that configuration into
+the Compose image, so use `docker compose up --build` after changing proxy
+routes. Before exposing an instance, configure Caddy for
 the verified production domains and HTTPS, set `COOKIE_SECURE=true`, set
 `PUBLIC_VIEWER_ORIGIN` to the canonical public URL, and use strong non-default
 database/session secrets. Do not copy the local verification credentials or
@@ -217,6 +222,7 @@ npm run dev
 pnpm typecheck
 pnpm test:unit
 pnpm build
+pnpm build:report
 pnpm test:e2e
 ```
 
@@ -491,7 +497,7 @@ surface. It keeps the authored font, weight, size, line height, tracking, color,
 alignment, wrapping, sizing mode, opacity, rotation, and reflections while the
 author types. Blur commits one typed `set-text` command; Escape cancels. Rich
 clipboard markup and browser bold/italic shortcuts are flattened or suppressed
-because inline rich-text spans require the planned ProseMirror document model,
+because inline rich-text spans require a future explicit text-model decision,
 but no existing widget-level style is discarded by direct editing. While active,
 the entire authored text box has a native text cursor and receives direct clicks,
 so the browser places the caret at the clicked position rather than treating it

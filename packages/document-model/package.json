@@ -14,6 +14,10 @@
       "types": "./dist/geometry.d.ts",
       "import": "./dist/geometry.js"
     },
+    "./layout-scale": {
+      "types": "./dist/layout-scale.d.ts",
+      "import": "./dist/layout-scale.js"
+    },
     "./resolve-page": {
       "types": "./dist/resolve-page.d.ts",
       "import": "./dist/resolve-page.js"

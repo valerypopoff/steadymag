@@ -2,7 +2,7 @@
 
 ## Text rendering model
 
-Text is rendered by `ViewerPage` in Canvas, Preview, and public output. Its
+Text is rendered by the presentation-only `TextWidget` in Canvas, Preview, and public output. Its
 stored base style includes local font choice, size, weight, line height,
 letter-spacing, base colour, text alignment, sizing mode, vertical anchor,
 opacity, and transform geometry. The renderer—not Studio—owns wrapping, Auto
@@ -22,8 +22,9 @@ operation so bulk styling cannot overwrite authored words.
 
 ## Direct WYSIWYG editing
 
-Double-clicking a Text widget activates the same rendered element as a native
-`contentEditable` surface. It preserves all widget-level styles (font,
+Double-clicking a Text widget replaces that visual output only at the Studio
+composition seam with a native `contentEditable` adapter. The adapter preserves
+all widget-level styles (font,
 weight, sizing, alignment, wrapping, opacity, rotation, and flips), uses the
 text cursor throughout the authored box, and lets browser placement put the
 caret where the author clicked.
@@ -90,7 +91,9 @@ at render time.
 
 ## Source files
 
-- WYSIWYG and text rendering/serialization: `packages/renderer/src/viewer-page.tsx`
+- static Text output and colour spans: `packages/renderer/src/text-widget.tsx`
+- WYSIWYG DOM serialization, range offsets, paste, and caret placement:
+  `apps/studio/src/editable-text.tsx`
 - Text controls and selection bridging: `apps/studio/src/studio-app.tsx`
 - shared colour parsing/HSV/palette-slot contract:
   `apps/studio/src/color-control-model.ts` and `color-control-model.test.ts`

@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { composeSpawnOptions, findDockerCompose } from "./docker-compose-command.mjs";
+import { composeSpawnOptions, developmentComposeArgs, findDockerCompose } from "./docker-compose-command.mjs";
 
 const dockerCompose = findDockerCompose();
 const result = spawnSync(
   dockerCompose.command,
-  [...dockerCompose.args, "-p", "steadymag-dev", "-f", "compose.dev.yaml", "down"],
+  [...dockerCompose.args, ...developmentComposeArgs("down")],
   composeSpawnOptions
 );
 

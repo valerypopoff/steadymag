@@ -11,6 +11,10 @@ http://studio.localhost {
 		reverse_proxy app:3000
 	}
 
+	handle /viewer-runtime/* {
+		reverse_proxy app:3000
+	}
+
 	handle /health {
 		reverse_proxy app:3000
 	}

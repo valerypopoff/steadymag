@@ -18,23 +18,26 @@ one seeded project plus 99 blank projects.
 | Project cards / iframe elements | 100 / 100 | 100 / 100 |
 | Browser resources | 57 | 109 |
 | Preview-iframe requests | 48 | 100 |
-| Resource transfer | 643,922 bytes | 643,922 bytes |
-| Used JS heap | 29,400,000 bytes | 29,400,000 bytes |
+| Resource transfer | 643,932 bytes | 643,932 bytes |
+| Used JS heap | 27,600,000 bytes | 27,600,000 bytes |
 | Long-task count / duration | 0 / 0 ms | 0 / 0 ms |
 
-The library reached its loaded project-status state in **360 ms** after the
+The library reached its loaded project-status state in **242 ms** after the
 sign-in click. This is a reproducible UI-readiness measurement, not a general
 browser "time to interactive" claim. A scripted full scroll traversal took
-**3,922 ms**, including intentional 175 ms
+**4,033 ms**, including intentional 175 ms
 settling pauses at each viewport step so lazy frames could begin loading. The
 raw Playwright trace is left locally beside the JSON baseline and ignored by
 Git; it is the evidence for browser CPU work because there is no portable
 in-page CPU-percentage API.
 
-The current Studio production build remains **562.77 kB** minified JavaScript
-and **53.94 kB** CSS (Vite output from the same Phase 0 check), so its 500 kB
-warning is documented evidence for later route/panel extraction—not a threshold
-to suppress now.
+`pnpm build:report` now inspects the production Vite manifest and enforces a
+500,000-byte JavaScript and 75,000-byte CSS budget for the Studio HTML entry's
+static import closure. The dynamically imported Canvas route is intentionally
+outside that initial-navigation measure; it is the concrete Phase 7 route
+boundary rather than an exemption for eager code. The report prints the exact
+current artifact sizes on each run. The latest 2026-08-27 report measured
+**399,700 B JavaScript** and **54,174 B CSS**, both within the budget.
 
 ## Reproduce safely
 

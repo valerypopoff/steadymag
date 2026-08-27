@@ -83,6 +83,10 @@ must not be used to imply that an unlisted feature is available.
 - Canvas uses Studio-only selection and controls. Preview disables editing and
   renders the settled, authoritative draft through the same shared renderer as
   the public Viewer; it cannot be opened midway through a queued draft write.
+- Static Viewer documents use the renderer's content-hashed browser runtime for
+  Scale Layout. The App serves only the manifest-selected asset with immutable
+  cache and same-origin CSP policy; the shared pure scale rule remains the
+  single source for Canvas, Preview, and public Viewer calculations.
 - Publication creates an immutable revision with an asset manifest. Public URLs
   resolve only that revision; a later draft change cannot alter it.
 - Public/Preview scrolling is limited by the page box. Editor scrolling reaches

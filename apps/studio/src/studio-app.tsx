@@ -1,4 +1,4 @@
-import { type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, lazy, Suspense, type CSSProperties, type DragEvent as ReactDragEvent, type LazyExoticComponent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AssetRenderContext,
@@ -25,9 +25,9 @@ import { recolorTextRange } from "@steadymag/document-model";
 import { editableGeometryProperties } from "@steadymag/document-model/geometry";
 import { resolvePageUnchecked, resolveWidget } from "@steadymag/document-model/resolve-page";
 import { fontCatalog, getFont } from "@steadymag/font-catalog";
-import { textEditorOffsetBefore } from "@steadymag/renderer";
 
-import { CanvasEditor } from "./canvas-editor.js";
+import type { CanvasEditorProps } from "./canvas-editor.js";
+import { textEditorOffsetBefore } from "./editable-text.js";
 import { emptyCanvasSelection, normalizeCanvasSelection, selectionWithoutWidget, type CanvasSelection } from "./canvas-selection.js";
 import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
@@ -48,6 +48,29 @@ import { SystemScreen } from "./system-screen.js";
 import { PreviewControls } from "./preview-controls.js";
 import { PagesPanel } from "./pages-panel.js";
 import { EditorControlTip, FloatingPanel } from "./studio-primitives.js";
+
+// The workspace library is the initial route. Canvas and its interaction
+// modules load only after a project is opened, keeping navigation responsive.
+const CanvasEditor: LazyExoticComponent<(props: CanvasEditorProps) => ReactElement> = lazy(async () => {
+  const module = await import("./canvas-editor.js");
+  return { default: module.CanvasEditor };
+});
+
+class CanvasLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  public state = { failed: false };
+
+  public static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  public render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return <section aria-label="Canvas unavailable" className="editor-canvas-loading" role="alert">
+      <p>The editor canvas could not be loaded.</p>
+      <button onClick={() => window.location.reload()} type="button">Reload editor</button>
+    </section>;
+  }
+}
 import { StudioDock } from "./studio-dock.js";
 import { saveFiniteStyle } from "./style-number.js";
 import { PictureInspector, ShapeInspector } from "./widget-inspectors.js";
@@ -1378,27 +1401,31 @@ export const StudioApp = () => {
 
         <section className="editor-canvas-surface">
           {surfaceMode === "canvas" ? (
-            <CanvasEditor
-              assetUrlFor={privateAssetUrl}
-              assets={assets}
-              disabled={busy}
-              onCommit={saveGeometryPatches}
-              onDelete={deleteWidgets}
-              onDuplicate={duplicateWidgets}
-              onPasteText={pasteTextAsWidget}
-              onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
-                savePageLayout(targetPageId, targetLayout, { minHeight })
-              }
-              onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges }) =>
-                save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges })
-              }
-              onSelectionChange={selectWidgetIds}
-              page={resolvedPage}
-              revealWidgetId={revealWidgetId}
-              selectedWidgetIds={selectedWidgetIds}
-              videoUrlFor={privateVideoUrl}
-              zoom={1}
-            />
+            <CanvasLoadBoundary>
+              <Suspense fallback={<div aria-label="Loading canvas" className="editor-canvas-loading">Loading canvas…</div>}>
+                <CanvasEditor
+                  assetUrlFor={privateAssetUrl}
+                  assets={assets}
+                  disabled={busy}
+                  onCommit={saveGeometryPatches}
+                  onDelete={deleteWidgets}
+                  onDuplicate={duplicateWidgets}
+                  onPasteText={pasteTextAsWidget}
+                  onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
+                    savePageLayout(targetPageId, targetLayout, { minHeight })
+                  }
+                  onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges }) =>
+                    save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges })
+                  }
+                  onSelectionChange={selectWidgetIds}
+                  page={resolvedPage}
+                  revealWidgetId={revealWidgetId}
+                  selectedWidgetIds={selectedWidgetIds}
+                  videoUrlFor={privateVideoUrl}
+                  zoom={1}
+                />
+              </Suspense>
+            </CanvasLoadBoundary>
           ) : (
             <div aria-label="Published-page preview" className={`preview-surface is-${previewDevice}${previewOptions.stackPages ? " is-stacked" : ""}`}>
               {previewPages.map((candidate) => (
@@ -2055,6 +2082,16 @@ const BackgroundOpacityControl = ({
     onPreview({ ...background, opacity: bounded / 100 });
   };
 
+  // Range input `change` events are browser-scheduled and can arrive after a
+  // parent save rerender. Pointer coordinates are the source of truth during a
+  // captured drag, so a second drag begins from its actual pointer position
+  // instead of a stale controlled value.
+  const updatePreviewFromPointer = (event: ReactPointerEvent<HTMLInputElement>): void => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0) return;
+    updatePreview(Math.round(((event.clientX - bounds.left) / bounds.width) * 100));
+  };
+
   const commit = (): void => onChange({ ...background, opacity: opacityRef.current / 100 });
 
   const controlStyle = {
@@ -2087,6 +2124,10 @@ const BackgroundOpacityControl = ({
       onPointerDown={(event) => {
         draggingRef.current = true;
         event.currentTarget.setPointerCapture(event.pointerId);
+        updatePreviewFromPointer(event);
+      }}
+      onPointerMove={(event) => {
+        if (draggingRef.current) updatePreviewFromPointer(event);
       }}
       onPointerUp={(event) => {
         if (!draggingRef.current) return;

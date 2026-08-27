@@ -40,7 +40,11 @@ test("Layers displays authored text and persists a drag-reordered visual stack",
   await expect.poll(() => firstLayerLabel.evaluate((element) => getComputedStyle(element, "::after").backgroundImage)).toContain("linear-gradient");
   await expect(firstLayer).toHaveClass(/is-selected/);
   await expect(secondLayer).toHaveClass(/is-selected/);
-  await expect(firstLayer.getByRole("button", { name: `Layer: ${layerLabel}` })).toHaveAttribute("aria-pressed", "true");
+  // The preceding title assertion covers the full (and deliberately long)
+  // accessible label. Target the row's single selection control directly here:
+  // browser accessibility snapshots may delay recomputing an extremely long
+  // clipped name while the row is re-rendered after Canvas selection.
+  await expect(firstLayer.locator(".layer-panel-select")).toHaveAttribute("aria-pressed", "true");
 
   await page.locator(".canvas-editor-overlay").click({ position: { x: 2, y: 2 } });
   // A blank-canvas click closes transient panels. Reopen Layers before testing

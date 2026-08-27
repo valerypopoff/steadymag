@@ -30,19 +30,15 @@ describe("Viewer document", () => {
     expect(markup).not.toContain(`height:${title.geometry.height}px`);
   });
 
-  it("turns the styled Viewer Text element into the Studio WYSIWYG surface", () => {
+  it("keeps Viewer Text semantic and inert without Studio editing behavior", () => {
     const page = resolvePage(createFieldNotesDocument(), "index", "desktop");
     const title = page.widgets.find((widget) => widget.type === "text");
     if (!title || title.type !== "text") throw new Error("Fixture must contain Text");
-    const markup = renderToStaticMarkup(<ViewerPage
-      includeBackground={false}
-      page={page}
-      textEditor={{ widgetId: title.id, onCancel: () => undefined, onCommit: () => undefined }}
-    />);
+    const markup = renderToStaticMarkup(<ViewerPage includeBackground={false} page={page} />);
 
-    expect(markup).toContain('contentEditable="true"');
-    expect(markup).toContain('data-text-editing="true"');
-    expect(markup).toContain(`data-canvas-widget-id="${title.id}"`);
+    expect(markup).not.toContain("contentEditable");
+    expect(markup).not.toContain("data-text-editing");
+    expect(markup).not.toContain("data-canvas-widget-id");
     expect(markup).toContain(`font-size:${title.style.fontSize}px`);
     expect(markup).toContain(`text-align:${title.style.textAlign ?? "left"}`);
     expect(markup).toContain(title.content.text);
@@ -102,13 +98,18 @@ describe("Viewer document", () => {
     const document = createFieldNotesDocument();
     document.pages[0]!.guides = { ...document.pages[0]!.guides, scaleLayout: true, scaleLimit: 2_000 };
     const page = resolvePage(document, "index", "desktop");
-    const html = renderViewerDocument({ page, canonicalUrl: "http://viewer.localhost/p/field-notes" });
+    const html = renderViewerDocument({
+      page,
+      canonicalUrl: "http://viewer.localhost/p/field-notes",
+      viewerRuntimeUrl: "/viewer-runtime/viewer-runtime-test.js"
+    });
 
     expect(html).toContain('class="sm-viewer is-layout-scaled"');
     expect(html).toContain('data-canvas-width="1440"');
     expect(html).toContain('data-scale-limit="2000"');
     expect(html).toContain("--sm-scaled-canvas-width");
-    expect(html).toContain("window.addEventListener('resize', update");
+    expect(html).toContain('<script type="module" src="/viewer-runtime/viewer-runtime-test.js"></script>');
+    expect(html).not.toContain("window.addEventListener('resize', update");
     expect(viewerCss).toContain(".sm-viewer.is-layout-scaled");
   });
 

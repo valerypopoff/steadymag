@@ -11,10 +11,11 @@ npm run dev
 
 This launcher starts loopback-only PostgreSQL (`55432`) and SeaweedFS (`58333`),
 applies migrations, starts the App at `http://localhost:3000`, and starts Vite
-Studio at `http://localhost:5173`. Both `dev` and `dev:stop` use the Docker
-Compose plugin when available and automatically fall back to the standalone
-`docker-compose` command for Docker Desktop installations that provide that
-binary instead.
+Studio at `http://localhost:5173`. `dev`, `dev:services`, and `dev:stop` use
+the same Compose-command resolver: they prefer the Docker Compose plugin and
+fall back to standalone `docker-compose` when that is what Docker Desktop
+provides. `dev:services` starts only the local backing services when the App
+and Studio will be run separately.
 Bootstrap an owner in Studio on first use. The seeded public Viewer is available
 under the App’s `/p/...` route. Stop the processes with `Ctrl+C`; stop
 persistent local containers later with:
@@ -24,7 +25,9 @@ npm run dev:stop
 ```
 
 For a production-like local topology use `docker compose up --build`, which
-adds Caddy and the configured Studio/Viewer `.localhost` origins. Copy
+adds Caddy and the configured Studio/Viewer `.localhost` origins. Caddy uses
+the checked-in `Caddy.Dockerfile`, so proxy route changes are part of the image
+and cannot be silently missed by an unchanged bind-mounted container. Copy
 `.env.development.example` to ignored `.env.development` only when overriding
 local disposable endpoints; never commit credentials.
 
@@ -44,8 +47,26 @@ The standard commands are:
 pnpm typecheck
 pnpm test:unit
 pnpm build
+pnpm build:report
 pnpm test:e2e
 ```
+
+`pnpm build:report` runs the normal production build and verifies the Studio
+HTML entry's static import closure against
+[`../performance/baselines/studio-entry-build.json`](../performance/baselines/studio-entry-build.json).
+It intentionally excludes the dynamically imported Canvas route; that is the
+measured editor route boundary, not a hidden exception for eagerly imported
+code.
+
+When testing Scale Layout under `npm run dev`, Preview loads the App runtime
+through Studio Vite's `/viewer-runtime/*` proxy. Do not replace that proxy with
+an inline formula or an external script: Preview and public Viewer must keep
+the same manifest-selected browser artifact.
+
+Canvas is a lazy editor route after project opening. Its Suspense state is
+visible, and a failed chunk presents a reload action rather than leaving the
+editor surface blank. Retain an equivalent recovery path if its load boundary
+or split point changes.
 
 `pnpm test:e2e` defaults to the dedicated port-8081 disposable Compose stack,
 formed by `compose.yaml` plus `compose.e2e.yaml`, not the ordinary port-80
@@ -85,7 +106,14 @@ the scenario manifest and baseline-update procedure.
   `apps/studio/src/canvas-geometry.test.ts`
 - App service rules/assets/projects: `apps/app/src/services/*.test.ts` and
   `apps/app/src/app.test.ts`
-- Shared visual renderer: `packages/renderer/src/viewer-document.test.tsx`
+- Viewer-runtime deployment manifest validation:
+  `apps/app/src/viewer-runtime-asset.test.ts`
+- Shared visual renderer and Scale Layout runtime:
+  `packages/renderer/src/viewer-document.test.tsx` and
+  `packages/renderer/src/viewer-runtime.test.ts`; runtime build shape:
+  `packages/renderer/viewer-runtime-build.test.ts`
+- Studio App-origin proxy routing: `apps/studio/studio-proxy.test.ts`
+- Compose resolver/plugin fallback: `scripts/docker-compose-command.test.mjs`
 - Browser publication/Studio flows: seam-specific `e2e/*.spec.ts` files plus
   the shared `e2e/support/` fixture/helpers and manifest; see
   [`../e2e/README.md`](../e2e/README.md) before moving a scenario.
@@ -112,6 +140,8 @@ through the App,
 captures browser resource/heap/scroll measurements and a local raw Playwright
 trace, then writes the reviewed JSON baseline under `performance/baselines/`.
 The trace is intentionally ignored because it is host-specific and can be large.
+After a profile, inspect `docker compose -p steadymag-profile ... ps` and remove
+only that named disposable stack with the documented `down -v` command.
 
 ## Data, backup, and recovery
 
