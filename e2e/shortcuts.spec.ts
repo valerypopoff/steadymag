@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures.js";
-import { signIn } from "./support/studio.js";
+import { savedDraftVersion, signIn, waitForNextSavedDraftVersion } from "./support/studio.js";
 
 test("Canvas shortcuts accept physical Latin keys on a non-Latin keyboard layout", async ({ page, project }) => {
   await signIn(page, project);
@@ -27,10 +27,11 @@ test("Canvas shortcuts accept physical Latin keys on a non-Latin keyboard layout
   const guides = page.locator('aside[aria-label="Guides"]');
   const snap = guides.getByRole("button", { name: "Snap" });
   const previousSnap = await snap.getAttribute("aria-pressed");
+  const draftBeforeSnapShortcut = await savedDraftVersion(page);
 
   // Russian keyboard layout: physical S produces ы. The H/G/S/X guide panel
   // labels are real shortcuts, not decorative keycaps.
   await pressPhysicalShortcut("KeyS", "ы");
   await expect(snap).toHaveAttribute("aria-pressed", previousSnap === "true" ? "false" : "true");
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await waitForNextSavedDraftVersion(page, draftBeforeSnapShortcut);
 });

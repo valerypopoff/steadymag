@@ -1,16 +1,28 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
 import { chromium } from "@playwright/test";
 
+import { assertLibraryProfileWithinBudget, validateLibraryProfileBudget } from "./library-profile-budget.mjs";
+
 const baseUrl = process.env.STEADYMAG_PROFILE_BASE_URL ?? "http://studio.localhost:8082";
 const requestedProjectCount = Number.parseInt(process.env.STEADYMAG_PROFILE_PROJECT_COUNT ?? "100", 10);
 const outputPath = resolve(process.env.STEADYMAG_PROFILE_OUTPUT ?? "performance/baselines/library-100-local.json");
+const budgetPath = resolve(process.env.STEADYMAG_PROFILE_BUDGET ?? "performance/baselines/library-100-budget.json");
 const tracePath = outputPath.replace(/\.json$/i, ".trace.zip");
 const localHostnames = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const budget = JSON.parse(readFileSync(budgetPath, "utf8"));
+const budgetProjectCount = budget?.fixture?.projectCount;
+const budgetValidationFailures = validateLibraryProfileBudget(budget);
 
 if (!Number.isInteger(requestedProjectCount) || requestedProjectCount < 1) {
   throw new Error("STEADYMAG_PROFILE_PROJECT_COUNT must be a positive integer.");
+}
+if (budgetValidationFailures.length > 0) {
+  throw new Error(`Invalid library profile budget at ${budgetPath}: ${budgetValidationFailures.join(" ")}`);
+}
+if (requestedProjectCount !== budgetProjectCount) {
+  throw new Error(`The ${budgetProjectCount}-project budget cannot validate a ${requestedProjectCount}-project profile. Supply a matching STEADYMAG_PROFILE_BUDGET before starting the disposable stack.`);
 }
 
 const profileTarget = new URL(baseUrl);
@@ -123,6 +135,7 @@ try {
       projectComposition: "1 seeded Field Notes project plus 99 blank projects",
       cleanup: "docker compose -p steadymag-profile -f compose.yaml -f compose.profile.yaml down -v"
     },
+    budgetFile: basename(budgetPath),
     timings: {
       libraryReadyAfterSignInMs: Math.round(libraryReadyAfterSignInMs),
       fullScrollTraversalMs: Math.round(scrollTraversalMs)
@@ -137,6 +150,7 @@ try {
   };
   mkdirSync(dirname(outputPath), { recursive: true });
   writeFileSync(outputPath, `${JSON.stringify(report, null, 2)}\n`);
+  assertLibraryProfileWithinBudget(report, budget);
   console.log(`Wrote workspace profile to ${outputPath}`);
   } finally {
     if (tracing) {

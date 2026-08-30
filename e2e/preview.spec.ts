@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures.js";
-import { publishFromSettings, signIn } from "./support/studio.js";
+import { publishFromSettings, savedDraftVersion, signIn, waitForNextSavedDraftVersion } from "./support/studio.js";
 
 test("Preview presents the published renderer without editor chrome and exposes its compact controls", async ({ page, project }) => {
   await signIn(page, project);
@@ -44,4 +44,31 @@ test("Preview presents the published renderer without editor chrome and exposes 
   await page.getByRole("button", { name: "Edit project" }).click();
   await expect(page.locator(".canvas-editor-shell")).toBeVisible();
   await expect(page.getByRole("button", { name: "Pages" })).toBeVisible();
+});
+
+test("Preview waits for a WYSIWYG edit to enter the draft queue", async ({ page, project }) => {
+  await signIn(page, project);
+  const renderedText = page.locator(".canvas-editor-stage .sm-text[data-widget-id]").first();
+  const widgetId = await renderedText.getAttribute("data-widget-id");
+  expect(widgetId).toBeTruthy();
+
+  await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${widgetId}"]`).dblclick();
+  const editor = page.locator('.sm-text[data-text-editing="true"]');
+  const editedText = `Preview queue ${Date.now()}`;
+  const draftBeforeEdit = await savedDraftVersion(page);
+  // A double click deliberately selects a word at its original pointer
+  // location. Collapse that native selection before using Playwright's
+  // replacement helper, matching the ordinary editor replacement flow.
+  await editor.click({ position: { x: 8, y: 8 } });
+  await editor.fill(editedText);
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.locator(".canvas-editor-shell")).toBeVisible();
+  await expect(page.getByLabel("Published-page preview")).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText("Wait for the current draft change to finish saving.");
+  await waitForNextSavedDraftVersion(page, draftBeforeEdit);
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.frameLocator('iframe[title="Shared Viewer preview"]').locator(`.sm-text[data-widget-id="${widgetId}"]`))
+    .toHaveText(editedText);
 });

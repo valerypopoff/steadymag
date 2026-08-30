@@ -1,19 +1,17 @@
 # SteadyMag Studio refactor plan
 
-**Status:** Phases 0–3 are implemented and locally verified on `develop` as of
-2026-08-27. Phase 4 has delivered its shared primitives and the Pages, Layers,
-Preview, and widget-inspector migrations; the Guides, Background/media, and
-Text control panel migrations remain explicitly deferred within that phase,
-rather than being implied complete. Phase 5 is implemented with its final
-runtime deployment safeguards, Phase 6 is not applicable because D1 retains
-bounded v5 text, and Phase 7 is implemented to its available evidence boundary.
-The Phase 1 legacy `restore-document` decoder is intentionally retained for its
-documented compatibility window.
+**Status:** All applicable refactor phases are implemented and locally
+verified on `develop` as of 2026-08-27. Phases 0–5 and 7 are complete; Phase
+6 is not applicable because D1 retains bounded v5 text. Phase 1's temporary
+`restore-document` compatibility path is retired, the remaining Phase 4
+feature panels have focused modules, and Phase 7 has an enforceable
+100-project delivery budget. This file is the completed refactor record;
+`developer-docs/` remains the source of truth for current runtime behavior.
 
-This is an implementation plan, not a claim that the target architecture
-already exists. `developer-docs/` remains the contract for current behaviour;
-update the relevant current-behaviour document in every production-code change
-made under this plan.
+This completed record preserves the intended end state, implementation order,
+guards, tests, and rollback boundaries. `developer-docs/` remains the contract
+for current behaviour; update the relevant current-behaviour document in every
+production-code change made under this plan.
 
 ## Scope and non-goals
 
@@ -38,23 +36,23 @@ for the same user mutation.
 
 | Finding | Evidence | Refactor consequence |
 | --- | --- | --- |
-| Studio is a multi-domain component. | `apps/studio/src/studio-app.tsx` is 3,252 lines and owns bootstrap/routing, session writes/history, dock panels, asset handling, preview, icons, and reusable controls. | Extract session state, chrome state, UI primitives, and feature panels without moving all code at once. |
+| Studio was a multi-domain component. | The initial audit found `apps/studio/src/studio-app.tsx` at 3,252 lines, owning bootstrap/routing, session writes/history, dock panels, asset handling, preview, icons, and reusable controls. | Extract session state, chrome state, UI primitives, and feature panels without moving all code at once. |
 | Canvas is a second multi-domain component. | `apps/studio/src/canvas-editor.tsx` is 1,382 lines with pointer transforms, marquee, clipboard, WYSIWYG lifecycle, scrolling, height drag, guides, and transient rendering. | First isolate pure gesture/geometry logic; retain one Canvas composition component. |
-| Browser coverage was concentrated rather than absent. | Initial audit: `e2e/publish.spec.ts` held 16 scenarios. Phase 0 now owns those scenarios across 14 seam specs, shared fixtures/helpers, and a separate visual-regression spec. | Preserve the 16-row manifest whenever a scenario moves; visual tests supplement rather than replace functional proof. |
+| Browser coverage was concentrated rather than absent. | Initial audit: `e2e/publish.spec.ts` held 16 scenarios. Phase 0 distributed them across seam specs, shared fixtures/helpers, and a separate visual-regression spec; the current manifest has 17 functional scenarios after the deferred-Preview race was added. | Preserve the current manifest whenever a scenario moves; visual tests supplement rather than replace functional proof. |
 | The initial automated baseline was green. | Initial audit: `pnpm test:unit`: 72 passing tests; `pnpm typecheck`: passing. | Keep this as historical evidence; every phase outcome records its own current test count and browser proof. |
 | Studio's initial production bundle is large. | Vite emits one 562.77 kB minified Studio JS entry and reports its 500 kB warning. | Measure route and panel loading before splitting; require the warning to be removed only after extraction makes meaningful chunks possible. |
 | Domain command types and HTTP schemas are duplicated. | `packages/document-model/src/commands.ts` defines `ProjectCommand`; `apps/app/src/app.ts` independently defines each TypeBox command body. | Make the document-model package own command schemas and types; keep HTTP envelopes in the App. |
-| Undo/redo uses complete document replacement. | The `restore-document` command is in the model, App schema, and Studio history path. | Replace it only after inverse command batches are fully characterized. This is coupling/payload debt, not an authorization vulnerability: normal workspace and expected-version checks still apply. |
+| Undo/redo historically used complete document replacement. | The initial audit found `restore-document` in the model, App schema, and Studio history path. | Inverse batches replaced it; the retired wire command is rejected and may not return as an alternate writer. |
 | Selection and chrome can temporarily disagree. | `widgetId` and `selectedWidgetIds` are independent Studio state and are reconciled in an effect; panels/trays/preview each have separate state. | Model selection atomically and document valid combinations of chrome state. |
 | Renderer presentation and editor-only DOM logic were mixed. | Phase 5 extracted static page/background/widget output under `packages/renderer/src/` and `apps/studio/src/editable-text.tsx` owns editable DOM. | Keep rendering presentation-only; do not reintroduce Studio callbacks or selection state. |
 | Scale calculation was duplicated. | Phase 5 builds the content-hashed `viewer-runtime` from the shared `layoutScaleFor()` rule; static documents no longer embed a formula. | Keep manifest lookup, App route, CSP, cache, and runtime artifact deployed together. |
-| Project-card iframes are an evidence-led performance decision. | `system-screen.tsx` still renders lazy `/api/preview/...` iframes; Phase 7 re-profiled the clean 100-project fixture. | Keep the current delivery until an agreed budget is exceeded; do not add thumbnails from this diagnostic alone. The recorded post-sign-in status time is not a generic TTI claim. |
+| Project-card iframes are an evidence-led performance decision. | `system-screen.tsx` still renders lazy `/api/preview/...` iframes; Phase 7 re-profiled the clean 100-project fixture and checks it against a reviewed budget. | Keep the current delivery while it meets that budget; do not add thumbnails from assumed iframe cost. The recorded post-sign-in status time is not a generic TTI claim. |
 | The roadmap must distinguish current and conditional technologies. | D1 retains bounded v5 text; ProseMirror is neither installed nor selected. | Keep Phase 6 not applicable unless a replacement D1 is backed by a rich-text prototype. |
 | Local Compose handling had one drift seam. | `dev`, `dev:services`, and `dev:stop` now use `developmentComposeArgs()` and one executable resolver. | Keep lifecycle arguments centralized and test the supported plugin/standalone forms. |
 
 At initial audit the full E2E suite was deliberately not run because it required
 a hand-bootstrapped mutable stack. Phase 0 replaced that setup with a guarded
-fresh-stack bootstrap and per-scenario project fixture; its 16 functional cases
+fresh-stack bootstrap and per-scenario project fixture; its 17 functional cases
 and stable visual case now default to the named port-8081 disposable stack. Do not
 reinterpret the unit suite as browser or visual coverage.
 
@@ -151,10 +149,12 @@ background commands need equivalent tests. If an operation cannot meet this
 contract, do not silently retain a snapshot fallback; define an explicit,
 narrow history operation and document why.
 
-Transition safely: first ship the inverse-history implementation while retaining
-legacy `restore-document` decoding for one compatibility release; Studio stops
-emitting it immediately. Remove the legacy wire command only after that release
-has passed E2E and deployment smoke tests.
+The completed retirement sequence was: ship inverse history while current
+Studio stopped emitting snapshots; replace the E2E fixture's snapshot clone
+with an explicit canonical-command seed; then remove the legacy schema/model
+decoder and make the App reject it. No durable document migration is involved,
+so a deployed current Studio plus the canonical isolated E2E flow is the
+compatibility proof; an older Studio build is not a supported rollback target.
 
 ### D3. Viewer scaling runtime
 
@@ -182,9 +182,10 @@ are comparison tests for intentional Studio UI, not cross-platform pixel claims.
 
 Measure a 100-project fixture first: initial page requests, iframe count,
 memory/CPU, first interactive time, and scrolling cost. If the current iframe
-approach exceeds an agreed budget, add a cached preview thumbnail/cover
-derivative with explicit invalidation on draft change. Do not invent a thumbnail
-pipeline solely because the current implementation looks expensive.
+approach exceeds the approved checked-in budget, add a cached preview
+thumbnail/cover derivative with explicit invalidation on draft change. Do not
+invent a thumbnail pipeline solely because the current implementation looks
+expensive.
 
 ## Delivery phases
 
@@ -300,8 +301,9 @@ production data.
 - Added and repeat-ran fixed Chromium UI baselines for docks, tooltip, Pages,
   Layers, Guides, Text controls, colour controls, and Preview controls.
 - Added `scripts/profile-library.mjs`, the explicit `steadymag-profile` stack,
-  a raw 100-project profile/trace, and the reviewed metrics document. D5 stays
-  deferred because the baseline establishes no budget breach or budget.
+  a raw 100-project profile/trace, and the reviewed metrics document. The
+  Phase 7 completion addendum adds a checked-in numerical D5 budget and makes
+  every fresh profile validate against it.
 - Added the browser manifest, decision records, and ownership map; D2 and D3/D4
   are approved, while D1 remains deliberately deferred. Do not begin Phase 1
   until this committed Phase 0 snapshot/baseline set has independent review.
@@ -333,10 +335,10 @@ production data.
    metadata }`; coalesce only completed gestures by a documented rule. Cut
    Studio to this single history owner while it continues to use the command API.
    Do not recreate inverses in Studio or write on pointer movement.
-6. Ship the compatibility release: the App decodes legacy `restore-document`,
-   but Studio stops emitting it. Instrument/test that path, set a one-release
-   removal date, and remove the old command/schema/model/fixtures/docs only
-   after transition E2E and deployment smoke tests pass.
+6. Retire the temporary compatibility path: migrate every test/fixture to an
+   explicit canonical-command seed, remove the old command/schema/model and
+   compatibility docs, and test that the HTTP boundary rejects the retired
+   command while isolated browser proof still seeds and edits projects.
 
 **Risks, safeguards, and recovery**
 
@@ -344,7 +346,7 @@ production data.
 | --- | --- | --- |
 | Static command types and runtime schemas drift despite being colocated. | Export one named schema, derive or type-assert the union, and test valid and invalid payloads at the HTTP boundary. | Restore the prior App adapter and block new command kinds until equivalence tests pass. |
 | An inverse is incomplete, applied in the wrong order, or fails after normalization. | Use round-trip fixtures for repeated mutations of one widget/page and reject commands without a lawful inverse. | Do not ship that command to inverse history; define a narrow documented history operation instead of a generic snapshot fallback. |
-| Old cached Studio code emits `restore-document` during deployment. | Retain server-side legacy decoding for one announced compatibility release and test it with a legacy-client fixture. | Redeploy the previous Studio build or extend decoder support one release; do not make the old command a permanent parallel writer. |
+| An unsupported old Studio build emits `restore-document` after retirement. | The App schema rejects it; the current Studio and canonical E2E seed are the supported release contract. | Redeploy a current compatible Studio/App artifact together. Do not revive a second durable writer solely to support a stale client. |
 | Batch coalescing changes undo granularity or writes too often. | Document gesture-completion boundaries and test drag, numeric typing, WYSIWYG edit, copy/paste, and multi-selection sequences. | Disable the new coalescing rule only for the affected action until it is characterized. |
 | Schema extraction changes error status/payloads consumed by Studio. | Contract-test malformed input, unauthorized workspace, stale version, and asset failures before and after cutover. | Roll back the route adapter while retaining the schema export; investigate the actual wire diff. |
 
@@ -378,10 +380,13 @@ contract. No database migration is involved.
   and sparse Mobile override data rather than merely reconstructing visual
   order. Scoped state restores also preserve legal explicit `locked: false`
   and explicitly present Mobile visibility overrides. Existing model and App
-  tests retain direct-model semantic validation and legacy-decoder coverage.
-- The compatibility decoder remains deliberately unremoved: E2E project setup
-  still clones its fixture through it. Removal is a later release task after
-  that fixture and deployment smoke proof migrate.
+  tests retain direct-model semantic validation and retired-command rejection
+  coverage.
+- The E2E fixture now reconstructs its isolated project with canonical page,
+  layout, background, guide, palette, widget, and page-creation commands.
+  The legacy schema/model decoder and its old direct-model test are deleted;
+  the App contract test proves `restore-document` is rejected. This leaves one
+  durable command writer and no snapshot compatibility branch.
 
 ### Phase 2 — DraftSession and Studio state invariants
 
@@ -459,13 +464,18 @@ state or persistence paths.
   widget is selected or null. Project-route resets now explicitly clear all
   project-scoped panels, selected items, media choices, device/Preview state,
   and unsaved page fields before another draft is accepted.
+- Added `studio-chrome.ts` as the sole reducer for editor/Preview mode, active
+  panel, contextual Text control, Preview panel, and typed Picture/slideshow
+  asset-tray intent. Invalid combinations are normalized in one transition and
+  covered independently of React rendering.
 - Added unit coverage for ordered expected versions, inverse undo/redo and
   redo branching, conflict recovery with stale queued-command cancellation,
   old-route and same-project-reload result isolation, invalid local inverse
   rejection, transport project-ID validation, and selection normalization.
-  `pnpm test:unit` passes 96 tests and `pnpm test:e2e` passes 17 browser
-  scenarios. The deployment compatibility-removal gate is tracked above rather
-  than being treated as done.
+  The historical Phase 2 checkpoint passed 96 unit tests and 17 browser
+  scenarios. Phase 1's compatibility-removal gate is now complete:
+  `restore-document` is absent from the command union and rejected at the App
+  request boundary.
 
 ### Phase 3 — Canvas decomposition without behavior change
 
@@ -528,10 +538,15 @@ provided its characterization test remains in place.
 **Phase outcome — 2026-08-27 (implementation and verification complete)**
 
 - `canvas-coordinates.ts` owns the sole client-to-design conversion;
-  `canvas-viewport.ts` owns work-area bounds; `canvas-gesture.ts`,
+  `canvas-viewport.ts` owns work-area bounds; `canvas-interaction.ts` is the
+  mutually exclusive idle/transform/marquee/page-height/text-edit state
+  machine; `canvas-gesture.ts`,
   `canvas-selection.ts`, `canvas-height-controller.ts`, and
   `canvas-clipboard.ts` own the corresponding pure transition/value contracts.
-  `CanvasEditor` remains the one DOM composition component.
+  `CanvasEditor` remains the one DOM composition component. Active gesture
+  ownership no longer lives in parallel transform, marquee, height, and text
+  refs; settled transient geometry/height exists only during the final async
+  commit.
 - Focused tests characterize axis constraint/patch creation, selection
   symmetry, clipboard sequencing, height edge behaviour, and geometry/work-area
   policy. Browser coverage exercises Canvas transforms, text editing, page
@@ -572,8 +587,10 @@ provided its characterization test remains in place.
    focus, units, min/max/clamp policy, and completed-gesture commit boundary.
 6. Move feature panels one at a time in this order: dock/tooltip/panel boundary;
    Pages; Layers; Guides; Background/media/assets; Text controls; Preview/viewer
-   controls. Move each feature's UI, actions, tests, and styles together. Keep
-   document operations in features rather than generic UI primitives.
+   controls; then the residual asset tray, Devices, Widgets palette, project
+   settings, and generic Shape/Picture properties. Move each feature's UI,
+   actions, tests, and styles together. Keep document operations in features
+   rather than generic UI primitives.
 7. Introduce tokens/style modules only for declarations moved by that feature.
    Retain base/global styles and remove old selectors after screenshot and
    interaction parity pass. This is not a global cosmetic CSS rewrite.
@@ -602,19 +619,32 @@ with passing consumers unless the primitive itself violates its contract.
   and tooltip behavior.
 - A feature panel can be changed without editing unrelated feature code.
 
-**Partially implemented boundary (2026-08-27).** `studio-types.ts`, `studio-icons.tsx`,
-`studio-primitives.tsx`, `studio-dock.tsx`, `style-number.ts`, and
-`color-control-model.ts` now own shared presentation/value contracts. Pages,
-Layers, Preview, and Shape/Picture inspectors have dedicated feature modules;
-Studio keeps only their state and command callbacks. Guides, Background/media,
-and Text controls have not yet been moved out of `StudioApp`; they are the
-remaining Phase 4 feature migrations and must not be represented as complete.
-The current shared colour/opacity controls capture drag pointers, commit their
-visible value on an outside release, and reset preview state on cancellation.
-Their semantic persistence remains caller-owned. Image-background fit and focal
-point are durable renderer fields but are not currently exposed by the selected
-background-image panel; the eventual Background/media migration must either add
-and test those controls or explicitly leave them outside the supported UI.
+**Phase outcome — 2026-08-27 (implemented and verified).** `studio-types.ts`,
+`studio-chrome.ts`, `studio-icons.tsx`, `studio-primitives.tsx`, `studio-dock.tsx`,
+`style-number.ts`, and `color-control-model.ts` own shared
+presentation/value contracts. Pages, Layers, Preview, Shape/Picture inspectors,
+Guides, background/media controls, Text controls, the image asset tray, Devices,
+Widgets palette, project settings, and generic Shape/Picture properties have
+focused feature modules. `pages-controller.ts`, `layers-controller.ts`, and
+`media-controller.ts` keep feature-local drafts, live drag ordering, request
+generations, uploads, and durable command intent beside those panels;
+`widget-factory.ts` and `studio-ordering.ts` own their pure construction/order
+rules. `studio-app.tsx` is reduced to route/session composition plus the shared
+save adapter; it no longer embeds dock/floating panel implementations or the
+feature state machines above. Existing class selectors remain central in
+`styles.css` as a behavior-preserving CSS compatibility layer; no feature
+duplicates style declarations, and future scoped stylesheet work must move a
+complete feature's selectors with screenshot proof. The shared colour/opacity
+controls capture drag pointers, commit their visible value on an outside release,
+and reset preview state on cancellation. Their persistence semantics remain
+caller-owned. Image-background fit and focal point are durable renderer fields
+but remain outside the currently supported background-image panel UI; adding them
+is future product work, not an incomplete extraction.
+
+At this phase boundary, ownership re-verification passed `pnpm typecheck`,
+`pnpm test:unit` (142 tests), `pnpm build:report` (405,344 B initial JavaScript /
+54,174 B CSS), and all 17 isolated Chromium scenarios. The later
+post-completion audit below supersedes those cumulative counts.
 
 ### Phase 5 — Renderer separation and shared viewer runtime
 
@@ -690,8 +720,9 @@ mismatched static assets. Immutable published revisions remain readable.
 - Full disposable-stack browser proof exercised Canvas, Preview, public Viewer,
   and Scale Layout. A production-like App image also proved the ESM package
   resolver seam; the App uses `import.meta.resolve()`, not CommonJS resolution.
-  The completed source/artifact verification passed `pnpm typecheck`, 122 unit
-  tests, `pnpm build:report`, and all 17 browser scenarios.
+  At this phase boundary, source/artifact verification passed `pnpm typecheck`,
+  128 unit tests, `pnpm build:report`, and all 17 browser scenarios. The later
+  post-completion audit below supersedes those cumulative counts.
 
 ### Phase 6 — Conditional rich-text migration
 
@@ -812,13 +843,18 @@ never roll back durable document data to solve a display or tooling regression.
   workspace navigation.
 - `dev`, `dev:services`, and `dev:stop` choose the same supported Compose form.
 
-**Phase outcome — 2026-08-27 (implemented to the available evidence boundary)**
+**Phase outcome — 2026-08-27 (implemented and verified)**
 
 - The fresh isolated 100-project profile recorded 100 card/iframe elements, 48
-  initial preview requests, 100 after a full scroll, 643,932 transferred bytes,
-  no long tasks, a 242 ms status-ready measurement, and a 4,033 ms scripted
-  scroll traversal. No numerical thumbnail budget exists or is breached, so no
-  thumbnail/derivative worker or second renderer was added.
+  initial preview requests, 100 after a full scroll, 481,497 transferred bytes,
+  no long tasks, a 233 ms status-ready measurement, and a 4,045 ms scripted
+  scroll traversal. `library-100-budget.json` now enforces the approved
+  100-project delivery contract: 750 ms status-ready, 6,500 ms traversal,
+  60-or-fewer initial and exactly 100 after-scroll preview requests, 1 MB
+  transfer, 50 MB used heap, and bounded main-thread work. The profiler writes
+  its trace/report before rejecting a breach, so regressions remain diagnosable.
+  The existing iframe delivery meets this budget; no thumbnail/derivative worker
+  or second renderer is justified.
 - Canvas is dynamically imported after opening a project. The initial Studio
   route has an emitted-manifest report and enforced 500,000-byte JS / 75,000-byte
   CSS limits; the current build is below both. The Canvas chunk is excluded from
@@ -828,19 +864,53 @@ never roll back durable document data to solve a display or tooling regression.
   `dev`, `dev:services`, and `dev:stop`, with isolated unit coverage. Caddy now
   bakes its configuration into `Caddy.Dockerfile`, preventing a proxy-only
   deploy from retaining stale Viewer-runtime routes.
-- The final Phase 7 verification keeps the generated Studio entry at 399,700 B
+- The current verification keeps the generated Studio entry at 405,924 B
   JavaScript and 54,174 B CSS, under the checked-in 500,000 B / 75,000 B
-  budgets. `pnpm typecheck`, the full 122-test unit suite, and all 17 isolated
+  budgets. `pnpm typecheck`, the full 145-test unit suite, and all 18 isolated
   browser scenarios passed with the final runtime artifact in place.
 - Cold/warm cache changes and thumbnail derivatives remain intentionally
-  unimplemented because neither is justified by the measured baseline.
+  unimplemented because neither is justified by the measured baseline and the
+  approved budget. An intentional delivery-model change must replace the budget
+  and its supporting evidence rather than merely loosening a threshold.
+
+## Post-completion hardening audit — 2026-08-27
+
+A failure-oriented audit after the phase work found six integration gaps at
+the remaining async/layout seams and closed them without adding a new owner:
+
+- Canvas settled geometry, height, and WYSIWYG previews now carry their owning
+  page/layout identity. A completion from an old page or device layout cannot
+  paint into or clear the active Canvas.
+- Canvas synchronously reports the short interval between finishing a
+  `contentEditable` session and enqueueing its deferred save. Preview refuses
+  entry during that interval as well as during the resulting `DraftSession`
+  write; browser proof covers the immediate click sequence.
+- Canvas selection has one synchronous state/ref setter. Async Layers effects
+  read the current selection after persistence and re-check the page/layout
+  that initiated the action before removing selection or showing a completion
+  notice.
+- Every active Canvas interaction records page/layout ownership, and every
+  Canvas selection report records its page. Switching page/device suppresses
+  and resets the old gesture; a late duplicate, clipboard paste, plain-text
+  paste, delete, or pointer completion cannot select widgets on the new page.
+- New Text and Picture widgets calculate their z-index over both stored base
+  geometry and the resolved active-layout stack. A high Mobile override can no
+  longer leave a newly created widget behind an existing layer.
+- Cancelling a captured colour gesture now restores the editable hex value
+  together with the HSV marker and semantic preview.
+
+Focused unit evidence covers stale Layers ownership, active Canvas-context
+ownership, and active-layout z-index construction. The full gate passed 29 unit
+files / 145 tests, workspace typecheck, the production build report, and 18
+Chromium scenarios. The named
+`steadymag-e2e` stack and its disposable volumes were removed after proof.
 
 ## Cross-cutting verification matrix
 
 | Layer | Required evidence |
 | --- | --- |
 | Document model | command validation, inversion, migration, resolution, colour-range, and layout-scale unit tests |
-| App/service | expected-version conflict, workspace authorization, asset-manifest validation, publish immutability, and legacy-command transition tests |
+| App/service | expected-version conflict, workspace authorization, asset-manifest validation, publish immutability, and retired-command rejection tests |
 | Studio state | DraftSession, selection/chrome invariants, queue sequencing, and dismissal policy tests; add a DOM test environment only where pure tests cannot cover the seam |
 | Canvas | pure gesture/geometry tests plus browser tests for pointer capture, marquee, clipboard, drag modifiers, WYSIWYG focus, and scrolling |
 | Renderer | fixture markup/render tests and browser parity tests across Canvas, Preview, and public routes |
@@ -879,9 +949,10 @@ The refactor is complete only when:
 - `developer-docs/`, `plan.md`, and this plan agree on what exists, what is a
   decided target, and what remains a roadmap item.
 
-## First executable change
+## Completion and future changes
 
-Start with Phase 0 only: split the existing E2E file without reducing scenario
-coverage, add the baseline/decision records, and measure the 100-project
-library. Do not move Studio production modules or alter document persistence
-until those gates are committed and reviewed.
+The planned refactor has no remaining implementation phase. Future work starts
+from the current ownership documents and the product roadmap, not by reopening
+temporary compatibility paths. A new cross-cutting change must first name its
+own contract, evidence, risk, rollback boundary, and relevant developer-doc
+updates; a rich-text migration additionally requires a new D1 decision.

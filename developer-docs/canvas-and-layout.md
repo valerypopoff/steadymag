@@ -63,11 +63,20 @@ The existing gesture still starts normally on pointer-down.
 
 Every pointer gesture snapshots authoritative geometry, previews locally, and
 submits a single `set-geometry` command batch only if it changed. The pure
-`canvas-gesture.ts` transition returns an immutable updated gesture plus
-transient geometry; the DOM composition component only translates pointer
-events. Window-level Pointer Event listeners finish captured gestures even when
-React renders during the gesture. Escape/pointer cancellation restores the
-snapshot.
+`canvas-interaction.ts` reducer is the sole owner of the mutually exclusive
+idle, transform, marquee, page-height, and text-edit sessions. It rejects stale
+pointer IDs, records the owning page/layout on every session, and prevents a
+second interaction from starting until the owner finishes or resets. Canvas
+suppresses and resets an active session after a page/layout change; selection
+reports also carry the originating page so a late async completion cannot
+select widgets on another page. `canvas-gesture.ts` returns immutable transform geometry;
+settled transient geometry/height exists only while the one async commit is in
+flight. Every settled preview records the page ID and layout that created it;
+Canvas ignores it after a page/layout switch, and an old request may clear only
+its own matching preview. The DOM composition component translates browser
+events and renders that state. Window-level Pointer Event listeners finish
+captured gestures even when React renders during the gesture. Escape/pointer
+cancellation restores the snapshot and returns the interaction reducer to idle.
 
 Studio records up to 100 successful command batches per loaded project.
 Undo/redo submits the corresponding inverse/forward command batch through the
@@ -76,6 +85,12 @@ new successful mutation clears redo; loading another project or recovering a
 stale/conflicted draft clears both histories. Native inputs and
 the active WYSIWYG `contentEditable` surface retain browser undo/redo instead
 of being intercepted by the Canvas shortcut.
+
+A WYSIWYG edit may finish from an outside pointer or component cleanup before
+its deferred commit enters `DraftSession`. Canvas announces that pending
+interval synchronously, scopes its temporary text to the originating page, and
+keeps it visible only on that page. Studio must not enter Preview until the
+interval ends and the resulting draft queue is empty.
 
 ## Context controls and dismissal
 
@@ -156,8 +171,9 @@ are editor chrome and never appear in Preview/public output.
 
 - Canvas interactions and overlays: `apps/studio/src/canvas-editor.tsx`
 - Canvas pure contracts: `apps/studio/src/canvas-coordinates.ts`,
-  `canvas-viewport.ts`, `canvas-gesture.ts`, `canvas-height-controller.ts`,
-  `canvas-clipboard.ts`, and their focused `*.test.ts` files
+  `canvas-viewport.ts`, `canvas-interaction.ts`, `canvas-gesture.ts`,
+  `canvas-height-controller.ts`, `canvas-clipboard.ts`, and their focused
+  `*.test.ts` files
 - Studio docks/shortcuts/settings: `apps/studio/src/studio-app.tsx`
 - keyboard shortcut matching: `apps/studio/src/editor-shortcuts.ts` and
   `editor-shortcuts.test.ts`

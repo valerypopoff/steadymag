@@ -1,34 +1,52 @@
 import type { ReactElement } from "react";
 
-import type { PictureStylePatch, PictureWidget, ShapeStylePatch, ShapeWidget } from "@steadymag/document-model";
+import type { PictureStylePatch, PictureWidget, ProjectColorLibrary, ShapeStylePatch, ShapeWidget } from "@steadymag/document-model";
 
+import { ColorPicker } from "./color-picker.js";
 import { saveBoundedStyle, saveFiniteStyle } from "./style-number.js";
 
 export const ShapeInspector = ({
   busy,
+  colorLibrary,
+  onPreviewStyle,
+  onSaveColorLibrary,
   onSaveStyle,
   widget
 }: {
   busy: boolean;
+  colorLibrary: ProjectColorLibrary;
+  onPreviewStyle: (patch: Omit<ShapeStylePatch, "type"> | null) => void;
+  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
   onSaveStyle: (patch: Omit<ShapeStylePatch, "type">) => void;
   widget: ShapeWidget;
-}): ReactElement => <div className="style-grid">
-  <label>
-    Shape type
-    <select disabled={busy} onChange={(event) => onSaveStyle({ shape: event.target.value as ShapeWidget["content"]["shape"] })} value={widget.content.shape}>
-      <option value="rectangle">Rectangle</option>
-      <option value="ellipse">Ellipse</option>
-    </select>
-  </label>
-  <label>
-    Fill
-    <input disabled={busy} onChange={(event) => onSaveStyle({ fill: event.target.value })} type="color" value={widget.style.fill} />
-  </label>
-  <label>
-    Corner radius
-    <input defaultValue={widget.style.borderRadius} disabled={busy} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.borderRadius, (value) => onSaveStyle({ borderRadius: value }))} step="any" type="number" />
-  </label>
-</div>;
+}): ReactElement => <>
+  <div className="style-grid">
+    <label>
+      Shape type
+      <select disabled={busy} onChange={(event) => onSaveStyle({ shape: event.target.value as ShapeWidget["content"]["shape"] })} value={widget.content.shape}>
+        <option value="rectangle">Rectangle</option>
+        <option value="ellipse">Ellipse</option>
+      </select>
+    </label>
+    <label>
+      Corner radius
+      <input defaultValue={widget.style.borderRadius} disabled={busy} min={0} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.borderRadius, (value) => onSaveStyle({ borderRadius: value }))} step="any" type="number" />
+    </label>
+  </div>
+  <section aria-label="Shape fill color controls" className="shape-fill-control">
+    <h3>Fill</h3>
+    <ColorPicker
+      busy={busy}
+      color={widget.style.fill}
+      colorLibrary={colorLibrary}
+      onCancel={() => onPreviewStyle(null)}
+      onChange={(fill) => onSaveStyle({ fill })}
+      onPreview={(fill) => onPreviewStyle({ fill })}
+      onSaveColorLibrary={onSaveColorLibrary}
+      subject="shape"
+    />
+  </section>
+</>;
 
 export const PictureInspector = ({
   batch,

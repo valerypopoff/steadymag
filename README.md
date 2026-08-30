@@ -119,6 +119,8 @@ local JPEG/PNG/WebP upload, accessible alt/decorative treatment,
 `cover`/`contain`, and numeric focal point.
 Text controls retain a compact root rail (**Edit**, **Align**, **Rotate**).
 **Edit** replaces that rail with its Typography, Align, and Color submenu;
+the root rail fades out before the submenu fades in so the navigation change is
+visually legible without presenting two actionable rails at once.
 Typography reuses the existing type metrics, Align reuses the same resizing and
 alignment panel available from the root rail, and Color reuses the shared
 project-palette picker used by page backgrounds. Applying a text color changes
@@ -312,8 +314,8 @@ pnpm test:e2e
 
 Remove only that temporary stack afterward with the same `-p` and `-f`
 arguments followed by `down -v`; it does not target the normal local instance.
-The 100-project library baseline and separate safe profiling stack are described
-in [`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).
+The 100-project library budget, baseline, and separate safe profiling stack are
+described in [`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).
 
 ## Canvas interaction contract
 
@@ -454,9 +456,11 @@ Desktop base width or the sparse Mobile width override. The color panel is an
 in-editor HSV color picker rather than a browser-native color
 popover: its hue rail has a high-contrast current-hue marker and it previews on
 every pointer movement, then persists one command on release. Its compact
-six-digit hexadecimal value is an editable inline field: valid values preview
-as soon as they are complete and commit on Enter or focus loss; invalid input
-and Escape restore the persisted value. Picture settings
+six-digit RGB hexadecimal value is an editable inline field, paired with a
+draggable checkerboard transparency handle and 0–100 numeric field; values
+below 100% persist as RGBA hexadecimal. Valid values preview as soon as they
+are complete and commit on Enter or focus loss; invalid input and Escape restore
+the persisted value. Picture settings
 use the same preview-before-commit rule for image opacity over the retained
 solid base colour.
 Saved project colors use fixed nullable slots so that their large/compact palette

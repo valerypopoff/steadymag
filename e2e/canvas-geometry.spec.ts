@@ -19,7 +19,7 @@ test("the freeform canvas persists direct desktop and mobile geometry edits", as
   await expect(page.getByLabel("Text controls")).toBeVisible();
   await expect(page.getByRole("button", { name: "Resize Editorial title from north", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Resize Editorial title from south", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Align" }).click();
+  await page.getByRole("button", { name: "Align", exact: true }).click();
   const alignmentControls = page.getByLabel("Text alignment controls");
   await expect(alignmentControls.getByRole("button", { name: "Automatic text height" })).toHaveAttribute("aria-pressed", "true");
   await title.click();

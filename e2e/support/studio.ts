@@ -10,6 +10,30 @@ export const signIn = async (page: import("@playwright/test").Page, project: E2e
   await page.getByRole("button", { name: "Project settings" }).click();
 };
 
+/** A saved draft version is the browser-proof write boundary. Status messages
+ * are deliberately not used here: many saves stay quiet and a previous notice
+ * can remain visible while a later command is still in flight. */
+const readSavedDraftVersion = async (page: import("@playwright/test").Page): Promise<number | null> => {
+  const draftState = page.locator(".draft-state");
+  const match = (await draftState.textContent())?.match(/^Draft v(\d+)$/);
+  return match ? Number(match[1] ?? "") : null;
+};
+
+export const savedDraftVersion = async (page: import("@playwright/test").Page): Promise<number> => {
+  await expect.poll(() => readSavedDraftVersion(page)).not.toBeNull();
+  const version = await readSavedDraftVersion(page);
+  if (version === null) throw new Error("Studio did not expose a settled draft version.");
+  return version;
+};
+
+export const waitForNextSavedDraftVersion = async (
+  page: import("@playwright/test").Page,
+  previousVersion: number
+): Promise<number> => {
+  await expect.poll(() => readSavedDraftVersion(page)).toBeGreaterThan(previousVersion);
+  return savedDraftVersion(page);
+};
+
 export const expectPanelToMatchDock = async (
   page: import("@playwright/test").Page,
   dockSelector: ".editor-dock-left" | ".editor-dock-right",
@@ -54,12 +78,26 @@ export const publishFromSettings = async (page: import("@playwright/test").Page)
   const edit = page.getByRole("button", { name: "Edit project" });
   if (await edit.isVisible()) await edit.click();
   await openProjectSettings(page);
+  const publishResponse = page.waitForResponse((response) => (
+    response.request().method() === "POST" &&
+    /\/api\/projects\/[^/]+\/publish$/.test(new URL(response.url()).pathname)
+  ));
   await page.getByRole("button", { name: "Publish revision" }).click();
+  expect((await publishResponse).ok()).toBeTruthy();
+  await expect(page.getByRole("status")).toContainText("Published immutable revision");
 };
 
 export const addWidget = async (page: import("@playwright/test").Page, name: "Text" | "Ellipse" | "Picture"): Promise<void> => {
-  await page.getByRole("button", { name: "Widgets" }).click();
-  await page.locator('aside[aria-label="Widgets"]').getByRole("button", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Widgets", exact: true }).click();
+  const item = page.locator('aside[aria-label="Widgets"]').getByRole("button", { name, exact: true });
+  // Repeated add actions can share the same existing success notice. Waiting
+  // on its text alone then lets the next assertion observe the previous
+  // widget before the new command has resolved. Text and Ellipse create a
+  // widget immediately, so wait for their authoritative draft revision;
+  // Picture only opens the image picker and has no draft write yet.
+  const beforeVersion = name === "Picture" ? null : await savedDraftVersion(page);
+  await item.click();
+  if (beforeVersion !== null) await waitForNextSavedDraftVersion(page, beforeVersion);
 };
 
 export const canvasWidgetIds = async (page: import("@playwright/test").Page): Promise<string[]> => page.locator("[data-canvas-widget-id]").evaluateAll((elements) => (

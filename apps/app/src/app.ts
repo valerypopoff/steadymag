@@ -10,13 +10,19 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 
 import {
   DocumentValidationError,
+  ProjectLinkStyleLibrarySchema,
+  ProjectTextStyleLibrarySchema,
   ProjectCommandBatchSchema,
   type ProjectCommand,
   type LayoutName,
-  type ResolvedPage
+  type ProjectDocument,
+  type ResolvedPage,
+  resolveAllPagesWidgets,
+  resolvePage,
+  type TextLinkTarget
 } from "@steadymag/document-model";
 import { fontCatalog } from "@steadymag/font-catalog";
-import { renderViewerDocument, type ViewerDocumentOptions } from "@steadymag/renderer";
+import { renderViewerDocument, type ViewerDocumentOptions, viewerRuntimeRequiredFor } from "@steadymag/renderer";
 
 import {
   AuthenticationError,
@@ -29,7 +35,9 @@ import {
   ProjectCollectionNotFoundError,
   ProjectNotFoundError,
   ProjectService,
-  ProjectValidationError
+  ProjectValidationError,
+  WorkspaceLinkStyleConflictError,
+  WorkspaceTextStyleConflictError
 } from "./services/project-service.js";
 import { AssetService, AssetValidationError } from "./services/asset-service.js";
 import type { ViewerRuntimeAsset } from "./viewer-runtime-asset.js";
@@ -49,6 +57,15 @@ const CreateProjectBody = Type.Object({
 });
 const CreateCollectionBody = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }) });
 const MoveProjectBody = Type.Object({ collectionId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]) });
+const RememberWorkspaceFontBody = Type.Object({ fontId: Type.String({ minLength: 1 }) });
+const WorkspaceTextStylesBody = Type.Object({
+  expectedVersion: Type.Integer({ minimum: 0 }),
+  styles: ProjectTextStyleLibrarySchema
+});
+const WorkspaceLinkStylesBody = Type.Object({
+  expectedVersion: Type.Integer({ minimum: 0 }),
+  styles: ProjectLinkStyleLibrarySchema
+});
 const CommandsBody = Type.Object({
   expectedVersion: Type.Integer({ minimum: 0 }),
   commands: ProjectCommandBatchSchema
@@ -214,6 +231,35 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     return reply.code(201).send({ collection });
   });
 
+  app.post("/api/workspace/font-library", { schema: { body: RememberWorkspaceFontBody } }, async (request, reply) => {
+    const identity = await getSession(request);
+    const { fontId } = request.body as { fontId: string };
+    await dependencies.projects.rememberWorkspaceFont(identity.workspaceId, fontId);
+    return reply.code(204).send();
+  });
+
+  app.get("/api/workspace/text-styles", async (request) => {
+    const identity = await getSession(request);
+    return dependencies.projects.getWorkspaceTextStyles(identity.workspaceId);
+  });
+
+  app.put("/api/workspace/text-styles", { schema: { body: WorkspaceTextStylesBody } }, async (request) => {
+    const identity = await getSession(request);
+    const body = request.body as { expectedVersion: number; styles: import("@steadymag/document-model").ProjectTextStyleLibrary };
+    return dependencies.projects.saveWorkspaceTextStyles({ workspaceId: identity.workspaceId, ...body });
+  });
+
+  app.get("/api/workspace/link-styles", async (request) => {
+    const identity = await getSession(request);
+    return dependencies.projects.getWorkspaceLinkStyles(identity.workspaceId);
+  });
+
+  app.put("/api/workspace/link-styles", { schema: { body: WorkspaceLinkStylesBody } }, async (request) => {
+    const identity = await getSession(request);
+    const body = request.body as { expectedVersion: number; styles: import("@steadymag/document-model").ProjectLinkStyleLibrary };
+    return dependencies.projects.saveWorkspaceLinkStyles({ workspaceId: identity.workspaceId, ...body });
+  });
+
   app.get("/api/projects/:projectId/draft", async (request) => {
     const identity = await getSession(request);
     const { projectId } = request.params as { projectId: string };
@@ -311,46 +357,63 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
     });
     return renderViewerResponse(reply, page, dependencies.viewerRuntime, {
       page,
+      sharedWidgets: resolveAllPagesWidgets(project.draftDocument, pageSlug, layout),
       assets,
       assetUrlFor: privateAssetUrl,
       videoUrlFor: privateVideoUrl,
       canonicalUrl: `${requestOrigin(request)}/api/preview/${projectId}/${pageSlug}`,
       language: project.draftDocument.settings.language,
+      ...(project.draftDocument.settings.linkStyles ? { linkStyles: project.draftDocument.settings.linkStyles } : {}),
+      textLinkHrefFor: textLinkHrefFor(project.draftDocument, (targetPage) =>
+        `/api/preview/${encodeURIComponent(projectId)}/${encodeURIComponent(targetPage.slug)}?layout=${layout}`
+      ),
       preview: true
     });
   });
 
   app.get("/p/:projectSlug", async (request, reply) => {
     const { projectSlug } = request.params as { projectSlug: string };
+    const layout = normalizeLayout((request.query as { layout?: string }).layout);
     const published = await dependencies.projects.resolvePublished({
       projectSlug,
       pageSlug: "index",
-      layout: normalizeLayout((request.query as { layout?: string }).layout)
+      layout
     });
     return renderViewerResponse(reply, published.page, dependencies.viewerRuntime, {
       page: published.page,
+      sharedWidgets: resolveAllPagesWidgets(published.revision.document, "index", layout),
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
       videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}`,
-      language: published.revision.document.settings.language
+      language: published.revision.document.settings.language,
+      ...(published.revision.document.settings.linkStyles ? { linkStyles: published.revision.document.settings.linkStyles } : {}),
+      textLinkHrefFor: textLinkHrefFor(published.revision.document, (targetPage) =>
+        `/p/${encodeURIComponent(projectSlug)}${targetPage.slug === "index" ? "" : `/${encodeURIComponent(targetPage.slug)}`}`
+      )
     });
   });
 
   app.get("/p/:projectSlug/:pageSlug", async (request, reply) => {
     const { projectSlug, pageSlug } = request.params as { projectSlug: string; pageSlug: string };
+    const layout = normalizeLayout((request.query as { layout?: string }).layout);
     const published = await dependencies.projects.resolvePublished({
       projectSlug,
       pageSlug,
-      layout: normalizeLayout((request.query as { layout?: string }).layout)
+      layout
     });
     return renderViewerResponse(reply, published.page, dependencies.viewerRuntime, {
       page: published.page,
+      sharedWidgets: resolveAllPagesWidgets(published.revision.document, pageSlug, layout),
       assets: published.assets,
       assetUrlFor: publicAssetUrl,
       videoUrlFor: publicVideoUrl,
       canonicalUrl: `${publicViewerOrigin}/p/${projectSlug}/${pageSlug}`,
-      language: published.revision.document.settings.language
+      language: published.revision.document.settings.language,
+      ...(published.revision.document.settings.linkStyles ? { linkStyles: published.revision.document.settings.linkStyles } : {}),
+      textLinkHrefFor: textLinkHrefFor(published.revision.document, (targetPage) =>
+        `/p/${encodeURIComponent(projectSlug)}${targetPage.slug === "index" ? "" : `/${encodeURIComponent(targetPage.slug)}`}`
+      )
     });
   });
 
@@ -373,6 +436,12 @@ export const createApp = async (dependencies: AppDependencies): Promise<FastifyI
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof DraftConflictError) {
       return reply.code(409).send({ error: error.message, actualVersion: error.actualVersion });
+    }
+    if (error instanceof WorkspaceTextStyleConflictError) {
+      return reply.code(409).send({ error: error.message });
+    }
+    if (error instanceof WorkspaceLinkStyleConflictError) {
+      return reply.code(409).send({ error: error.message });
     }
     if (error instanceof ProjectNotFoundError) {
       return reply.code(404).send({ error: error.message });
@@ -430,16 +499,28 @@ const renderViewerResponse = (
   viewerRuntime: ViewerRuntimeAsset | undefined,
   options: Omit<ViewerDocumentOptions, "viewerRuntimeUrl">
 ) => {
-  if (page.guides.scaleLayout && !viewerRuntime) {
+  const requiresRuntime = viewerRuntimeRequiredFor(page, options.sharedWidgets);
+  if (requiresRuntime && !viewerRuntime) {
     return reply.code(503).send({
-      error: "Viewer Scale Layout is unavailable because this App deployment is missing its content-hashed runtime asset. Rebuild and deploy the App artifact together with @steadymag/renderer."
+      error: "Viewer behavior is unavailable because this App deployment is missing its content-hashed runtime asset. Rebuild and deploy the App artifact together with @steadymag/renderer."
     });
   }
   reply.header("content-security-policy", viewerContentSecurityPolicy);
   return reply.type("text/html; charset=utf-8").send(renderViewerDocument({
     ...options,
-    ...(page.guides.scaleLayout ? { viewerRuntimeUrl: viewerRuntime!.url } : {})
+    ...(viewerRuntime ? { viewerRuntimeUrl: viewerRuntime.url } : {})
   }));
+};
+
+const textLinkHrefFor = (
+  document: ProjectDocument,
+  pageHrefFor: (page: ProjectDocument["pages"][number]) => string
+) => (target: TextLinkTarget): string | null => {
+  if (target.type === "scroll-top" || target.type === "go-back") return null;
+  const page = document.pages.find((candidate) => candidate.id === target.pageId);
+  if (!page) return null;
+  const pageHref = pageHrefFor(page);
+  return target.type === "anchor" ? `${pageHref}#${encodeURIComponent(target.widgetId)}` : pageHref;
 };
 
 const parseVariantWidth = (value: string): number => {

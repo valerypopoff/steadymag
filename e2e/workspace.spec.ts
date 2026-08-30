@@ -119,3 +119,34 @@ test("the workspace screen creates collections and opens new projects in the edi
   await page.getByRole("button", { name: new RegExp(collectionName) }).click();
   await expect(page.getByRole("button", { name: `Open ${projectName}` })).toBeVisible();
 });
+
+test("a blank project includes the workspace's remembered Google Library fonts", async ({ page }) => {
+  await openE2eWorkspace(page);
+  const created = await page.evaluate(async () => {
+    const remembered = await fetch("/api/workspace/font-library", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fontId: "open-sans" })
+    });
+    if (!remembered.ok) return { error: `Could not remember Open Sans (${remembered.status}).` };
+
+    const project = await fetch("/api/projects", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: `Remembered library ${Date.now()}`, collectionId: null })
+    });
+    if (!project.ok) return { error: `Could not create a blank project (${project.status}).` };
+    const { project: createdProject } = await project.json() as { project: { id: string } };
+    const draft = await fetch(`/api/projects/${createdProject.id}/draft`);
+    if (!draft.ok) return { error: `Could not read the blank draft (${draft.status}).` };
+    return { fontLibrary: (await draft.json() as { project: { draftDocument: { settings: { fontLibrary: string[] } } } }).project.draftDocument.settings.fontLibrary };
+  });
+
+  if ("error" in created) throw new Error(created.error);
+  // Library choices belong to the whole workspace and therefore survive other
+  // scenarios. A new blank project must retain every remembered choice while
+  // keeping its bundled starter face first and avoiding duplicates.
+  expect(created.fontLibrary[0]).toBe("roboto");
+  expect(created.fontLibrary).toContain("open-sans");
+  expect(new Set(created.fontLibrary).size).toBe(created.fontLibrary.length);
+});

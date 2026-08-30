@@ -10,13 +10,26 @@ import {
   PictureContentSchema,
   PictureWidgetStyleSchema,
   ProjectColorLibrarySchema,
-  ProjectDocumentSchema,
+  ProjectFontLibrarySchema,
+  ProjectLinkStyleLibrarySchema,
+  ProjectTextStyleLibrarySchema,
+  ProjectWidgetPresetLibrarySchema,
   ShapeContentSchema,
   ShapeWidgetStyleSchema,
   TextColorRangeSchema,
   TextContentSchema,
+  TextDecorationSchema,
+  TextDirectionSchema,
+  TextListStyleSchema,
+  TextMarkSchema,
+  TextShadowSchema,
   TextTagSchema,
+  TextTransformSchema,
   TextWidgetStyleSchema,
+  WidgetAnimationSchema,
+  WidgetCursorSchema,
+  WidgetStickyEdgesSchema,
+  WidgetViewportAnchorSchema,
   WidgetOverrideSchema,
   WidgetSchema
 } from "./types.js";
@@ -35,15 +48,32 @@ const LayoutGeometryPatchSchema = Type.Partial(Type.Object({
 export const TextStylePatchSchema = Type.Object({
   type: Type.Literal("text"),
   fontId: Type.Optional(CommandIdSchema),
+  styleId: Type.Optional(Type.Union([CommandIdSchema, Type.Null()])),
+  linkStyleId: Type.Optional(Type.Union([CommandIdSchema, Type.Null()])),
   fontWeight: Type.Optional(Type.Integer({ minimum: 100, maximum: 900 })),
   fontSize: Type.Optional(Type.Number({ minimum: 1 })),
-  lineHeight: Type.Optional(Type.Number({ minimum: 0.5 })),
+  lineHeight: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
   letterSpacing: Type.Optional(Type.Number()),
   color: Type.Optional(Type.String({ minLength: 1 })),
   textAlign: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("center"), Type.Literal("right"), Type.Literal("justify")])),
+  textDirection: Type.Optional(TextDirectionSchema),
   sizing: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("fixed")])),
   verticalAlign: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("bottom")])),
-  tag: Type.Optional(TextTagSchema)
+  tag: Type.Optional(TextTagSchema),
+  fontStyle: Type.Optional(Type.Union([Type.Literal("normal"), Type.Literal("italic")])),
+  textDecoration: Type.Optional(TextDecorationSchema),
+  textTransform: Type.Optional(TextTransformSchema),
+  columnCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
+  columnGap: Type.Optional(Type.Number({ minimum: 0 })),
+  // `null` is an explicit removal, distinct from an omitted patch field.
+  textShadow: Type.Optional(Type.Union([TextShadowSchema, Type.Null()])),
+  listStyle: Type.Optional(TextListStyleSchema),
+  textOutline: Type.Optional(Type.Boolean()),
+  textBoxColor: Type.Optional(Type.Union([
+    Type.String({ pattern: "^#(?:[0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$" }),
+    Type.Null()
+  ])),
+  selectionEnabled: Type.Optional(Type.Boolean())
 }, { minProperties: 2 });
 export type TextStylePatch = Static<typeof TextStylePatchSchema>;
 
@@ -94,6 +124,51 @@ export const SetWidgetLockedCommandSchema = Type.Object({
   widgetId: CommandIdSchema,
   locked: Type.Boolean()
 });
+export const SetWidgetDraggableCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-draggable"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  draggable: Type.Boolean()
+});
+export const SetWidgetAnimationCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-animation"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  animation: Type.Union([WidgetAnimationSchema, Type.Null()])
+});
+export const SetWidgetViewportAnchorCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-viewport-anchor"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  viewportAnchor: Type.Union([WidgetViewportAnchorSchema, Type.Null()])
+});
+export const SetWidgetAllPagesCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-all-pages"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  allPages: Type.Boolean()
+});
+export const SetWidgetAbovePagesCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-above-pages"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  abovePages: Type.Boolean()
+});
+/** Replaces the complete sparse sticky-edge set. A complete replacement keeps
+ * opposite-edge exclusivity and undo semantics owned by one command. */
+export const SetWidgetStickyEdgesCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-sticky-edges"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  layout: LayoutNameSchema,
+  stickyEdges: Type.Union([WidgetStickyEdgesSchema, Type.Null()])
+});
+export const SetWidgetCursorCommandSchema = Type.Object({
+  kind: Type.Literal("set-widget-cursor"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  cursor: Type.Union([WidgetCursorSchema, Type.Null()])
+});
 
 /** Internal inverse that preserves the exact sparse Mobile visibility field. */
 export const RestoreWidgetVisibilityCommandSchema = Type.Union([
@@ -119,6 +194,59 @@ export const RestoreWidgetLockedCommandSchema = Type.Object({
   pageId: CommandIdSchema,
   widgetId: CommandIdSchema,
   locked: Type.Union([Type.Boolean(), Type.Null()])
+});
+
+/** Internal inverse that distinguishes omitted `draggable` from explicit false. */
+export const RestoreWidgetDraggableCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-draggable"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  draggable: Type.Union([Type.Boolean(), Type.Null()])
+});
+
+/** Internal inverse that preserves omission versus a configured animation. */
+export const RestoreWidgetAnimationCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-animation"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  animation: Type.Union([WidgetAnimationSchema, Type.Null()])
+});
+/** Internal inverse that restores exact sparse viewport-position presence. */
+export const RestoreWidgetViewportAnchorCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-viewport-anchor"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  viewportAnchor: Type.Union([WidgetViewportAnchorSchema, Type.Null()])
+});
+/** Internal inverse that preserves exact sparse cross-page presence. */
+export const RestoreWidgetAllPagesCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-all-pages"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  allPages: Type.Union([Type.Boolean(), Type.Null()])
+});
+/** Internal inverse restores both coupled sparse global-layer fields. */
+export const RestoreWidgetAbovePagesCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-above-pages"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  abovePages: Type.Union([Type.Boolean(), Type.Null()]),
+  allPages: Type.Union([Type.Boolean(), Type.Null()])
+});
+/** Internal inverse that preserves omitted sticky state rather than turning an
+ * undo into an explicit empty edge configuration. */
+export const RestoreWidgetStickyEdgesCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-sticky-edges"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  stickyEdges: Type.Union([WidgetStickyEdgesSchema, Type.Null()])
+});
+/** Internal inverse that restores exact sparse custom-cursor presence. */
+export const RestoreWidgetCursorCommandSchema = Type.Object({
+  kind: Type.Literal("restore-widget-cursor"),
+  pageId: CommandIdSchema,
+  widgetId: CommandIdSchema,
+  cursor: Type.Union([WidgetCursorSchema, Type.Null()])
 });
 export const CreatePageCommandSchema = Type.Object({
   kind: Type.Literal("create-page"),
@@ -151,7 +279,8 @@ export const SetTextCommandSchema = Type.Object({
   pageId: CommandIdSchema,
   widgetId: CommandIdSchema,
   text: Type.String(),
-  colorRanges: Type.Optional(Type.Array(TextColorRangeSchema))
+  colorRanges: Type.Optional(Type.Array(TextColorRangeSchema)),
+  marks: Type.Optional(Type.Array(TextMarkSchema))
 });
 export const SetWidgetStyleCommandSchema = Type.Object({
   kind: Type.Literal("set-widget-style"),
@@ -197,6 +326,36 @@ export const SetProjectColorLibraryCommandSchema = Type.Object({
   kind: Type.Literal("set-project-color-library"),
   colorLibrary: ProjectColorLibrarySchema
 });
+export const SetProjectFontLibraryCommandSchema = Type.Object({
+  kind: Type.Literal("set-project-font-library"),
+  fontLibrary: ProjectFontLibrarySchema
+});
+export const SetProjectTextStylesCommandSchema = Type.Object({
+  kind: Type.Literal("set-project-text-styles"),
+  textStyles: ProjectTextStyleLibrarySchema
+});
+export const SetProjectLinkStylesCommandSchema = Type.Object({
+  kind: Type.Literal("set-project-link-styles"),
+  linkStyles: ProjectLinkStyleLibrarySchema
+});
+export const SetProjectWidgetPresetsCommandSchema = Type.Object({
+  kind: Type.Literal("set-project-widget-presets"),
+  widgetPresets: ProjectWidgetPresetLibrarySchema
+});
+export const RestoreProjectFontLibraryCommandSchema = Type.Object({
+  kind: Type.Literal("restore-project-font-library"),
+  fontLibrary: Type.Union([ProjectFontLibrarySchema, Type.Null()])
+});
+/** Internal inverse preserving absence versus an explicit empty Link library. */
+export const RestoreProjectLinkStylesCommandSchema = Type.Object({
+  kind: Type.Literal("restore-project-link-styles"),
+  linkStyles: Type.Union([ProjectLinkStyleLibrarySchema, Type.Null()])
+});
+/** Internal inverse that preserves the pre-preset sparse settings shape. */
+export const RestoreProjectWidgetPresetsCommandSchema = Type.Object({
+  kind: Type.Literal("restore-project-widget-presets"),
+  widgetPresets: Type.Union([ProjectWidgetPresetLibrarySchema, Type.Null()])
+});
 
 /** Internal, scoped inverse for a deleted widget. This preserves every authored
  * field exactly; `create-widget` intentionally normalizes newly authored text
@@ -215,14 +374,18 @@ export const RestoreGeometryCommandSchema = Type.Union([
     pageId: CommandIdSchema,
     widgetId: CommandIdSchema,
     layout: Type.Literal("desktop"),
-    geometry: GeometrySchema
+    geometry: GeometrySchema,
+    // New inverses snapshot coupled sticky distances too. Optional keeps
+    // previously persisted narrow inverses valid.
+    stickyEdges: Type.Optional(Type.Union([WidgetStickyEdgesSchema, Type.Null()]))
   }),
   Type.Object({
     kind: Type.Literal("restore-geometry"),
     pageId: CommandIdSchema,
     widgetId: CommandIdSchema,
     layout: Type.Literal("mobile"),
-    mobileOverride: Type.Union([WidgetOverrideSchema, Type.Null()])
+    mobileOverride: Type.Union([WidgetOverrideSchema, Type.Null()]),
+    stickyEdges: Type.Optional(Type.Union([WidgetStickyEdgesSchema, Type.Null()]))
   })
 ]);
 
@@ -275,24 +438,28 @@ export const RestoreWidgetStyleCommandSchema = Type.Union([
   })
 ]);
 
-/**
- * Compatibility decoder for Studio builds from before inverse-batch history.
- * New clients must never emit this command; remove it after the documented
- * one-release compatibility window in Phase 1.
- */
-export const LegacyRestoreDocumentCommandSchema = Type.Object({
-  kind: Type.Literal("restore-document"),
-  document: ProjectDocumentSchema
-});
-
 export const CanonicalProjectCommandSchema = Type.Union([
   CreateWidgetCommandSchema,
   DeleteWidgetCommandSchema,
   ReorderWidgetsCommandSchema,
   SetWidgetVisibilityCommandSchema,
   SetWidgetLockedCommandSchema,
+  SetWidgetDraggableCommandSchema,
+  SetWidgetAnimationCommandSchema,
+  SetWidgetViewportAnchorCommandSchema,
+  SetWidgetAllPagesCommandSchema,
+  SetWidgetAbovePagesCommandSchema,
+  SetWidgetStickyEdgesCommandSchema,
+  SetWidgetCursorCommandSchema,
   RestoreWidgetVisibilityCommandSchema,
   RestoreWidgetLockedCommandSchema,
+  RestoreWidgetDraggableCommandSchema,
+  RestoreWidgetAnimationCommandSchema,
+  RestoreWidgetViewportAnchorCommandSchema,
+  RestoreWidgetAllPagesCommandSchema,
+  RestoreWidgetAbovePagesCommandSchema,
+  RestoreWidgetStickyEdgesCommandSchema,
+  RestoreWidgetCursorCommandSchema,
   CreatePageCommandSchema,
   SetPageDetailsCommandSchema,
   DuplicatePageCommandSchema,
@@ -306,6 +473,13 @@ export const CanonicalProjectCommandSchema = Type.Union([
   SetPageLayoutCommandSchema,
   SetPageGuidesCommandSchema,
   SetProjectColorLibraryCommandSchema,
+  SetProjectFontLibraryCommandSchema,
+  SetProjectTextStylesCommandSchema,
+  SetProjectLinkStylesCommandSchema,
+  SetProjectWidgetPresetsCommandSchema,
+  RestoreProjectFontLibraryCommandSchema,
+  RestoreProjectLinkStylesCommandSchema,
+  RestoreProjectWidgetPresetsCommandSchema,
   RestoreWidgetCommandSchema,
   RestoreGeometryCommandSchema,
   RestorePageLayoutCommandSchema,
@@ -313,12 +487,9 @@ export const CanonicalProjectCommandSchema = Type.Union([
 ]);
 export type CanonicalProjectCommand = Static<typeof CanonicalProjectCommandSchema>;
 
-export const ProjectCommandSchema = Type.Union([
-  CanonicalProjectCommandSchema,
-  LegacyRestoreDocumentCommandSchema
-]);
-export type ProjectCommand = Static<typeof ProjectCommandSchema>;
-export type LegacyRestoreDocumentCommand = Static<typeof LegacyRestoreDocumentCommandSchema>;
+/** Public command contract. Every accepted command has canonical semantics. */
+export const ProjectCommandSchema = CanonicalProjectCommandSchema;
+export type ProjectCommand = CanonicalProjectCommand;
 
 /** Command payload only. HTTP expected-version envelopes stay owned by the App. */
 export const ProjectCommandBatchSchema = Type.Array(ProjectCommandSchema, { minItems: 1 });

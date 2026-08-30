@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "fixture": {
+    "projectCount": 100,
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    }
+  },
+  "timings": {
+    "maximumLibraryStatusReadyAfterSignInMs": 750,
+    "maximumFullScrollTraversalMs": 6500
+  },
+  "initial": {
+    "maximumResourceCount": 75,
+    "maximumResourceTransferBytes": 1000000,
+    "maximumIframeRequestCount": 60,
+    "maximumUsedHeapBytes": 50000000,
+    "maximumLongTaskCount": 1,
+    "maximumLongTaskDurationMs": 125
+  },
+  "afterScroll": {
+    "maximumResourceCount": 125,
+    "maximumResourceTransferBytes": 1000000,
+    "minimumIframeRequestCount": 100,
+    "maximumIframeRequestCount": 100,
+    "maximumUsedHeapBytes": 50000000,
+    "maximumLongTaskCount": 1,
+    "maximumLongTaskDurationMs": 125
+  },
+  "rationale": "This is the approved first self-hosted 100-project library budget. It preserves lazy initial iframe loading, requires every card preview to have been requested after the measured traversal, and leaves measured headroom above the 2026-08-27 baseline. Any intentional thumbnail or delivery-model change must replace this contract with fresh equivalent evidence rather than silently weakening it."
+}

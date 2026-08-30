@@ -17,10 +17,14 @@ import {
   type Geometry,
   layoutScaleFor,
   type LayoutName,
+  linkStyleForId,
+  type ProjectLinkStyleLibrary,
   type ResolvedPage,
   type ResolvedWidget,
-  type TextColorRange
+  type TextColorRange,
+  type TextMark
 } from "@steadymag/document-model";
+import { attachTextShadowEffects } from "@steadymag/renderer/text-shadow-effects";
 import {
   PageBackground,
   type AssetUrlFor,
@@ -53,11 +57,19 @@ import {
   type CanvasTransientGeometry
 } from "./canvas-gesture.js";
 import {
+  idleCanvasInteraction,
+  ownsCanvasInteractionContext,
+  reduceCanvasInteraction,
+  type CanvasInteraction,
+  type CanvasInteractionAction,
+  type CanvasMarqueeGesture,
+  type CanvasPageHeightGesture
+} from "./canvas-interaction.js";
+import {
   minimumCanvasHeight,
   layoutEdgeScrollStep,
   pageHeightAfterAutoScroll,
-  pageHeightForPointer,
-  type PageHeightGestureMetrics
+  pageHeightForPointer
 } from "./canvas-height-controller.js";
 import { selectionForPointer, toggleSelectedWidgetIds, type PointerSelectionMode } from "./canvas-selection.js";
 import {
@@ -76,6 +88,7 @@ import {
 
 export interface CanvasEditorProps {
   assets: AssetRenderContext;
+  linkStyles?: ProjectLinkStyleLibrary;
   assetUrlFor: AssetUrlFor;
   videoUrlFor: VideoUrlFor;
   page: ResolvedPage;
@@ -83,13 +96,15 @@ export interface CanvasEditorProps {
   selectedWidgetIds: readonly string[];
   zoom: number;
   disabled: boolean;
-  onSelectionChange: (widgetIds: readonly string[]) => void;
+  onSelectionChange: (input: { pageId: string; widgetIds: readonly string[] }) => void;
   onCommit: (input: readonly GeometryCommit[]) => Promise<boolean>;
   onDelete: (input: { pageId: string; widgetIds: readonly string[] }) => Promise<boolean>;
   onDuplicate: (input: DuplicateCommit) => Promise<readonly string[] | null>;
   onPasteText: (input: { pageId: string; text: string }) => Promise<string | null>;
   onLayoutCommit: (input: LayoutCommit) => Promise<boolean>;
   onTextCommit: (input: TextCommit) => Promise<boolean>;
+  onTextCommitPendingChange: (input: { commit: TextCommit; pending: boolean }) => void;
+  onTextSelectionChange?: (input: { pageId: string; widgetId: string }) => void;
 }
 
 export type GeometryCommit = CanvasGeometryCommit;
@@ -106,41 +121,20 @@ interface LayoutCommit {
   minHeight: number;
 }
 
-interface TextCommit {
+export interface TextCommit {
   pageId: string;
   widgetId: string;
   text: string;
   colorRanges: TextColorRange[];
-}
-
-interface TextEditTarget {
-  pageId: string;
-  widgetId: string;
-  clientX: number;
-  clientY: number;
-  originalValue: TextEditorValue;
+  marks: TextMark[];
 }
 
 interface TransientText {
+  pageId: string;
   widgetId: string;
   text: string;
   colorRanges: TextColorRange[];
-}
-
-interface LayoutGesture extends PageHeightGestureMetrics {
-  pointerId: number;
-  pageId: string;
-  layout: LayoutName;
-  startClientY: number;
-  startScrollTop: number;
-  initialHeight: number;
-  initialStageBottom: number;
-  initiallyCentred: boolean;
-  shell: HTMLElement;
-  shellHeight: number;
-  shellTop: number;
-  currentHeight: number;
-  lastClientY: number;
+  marks: TextMark[];
 }
 
 interface GeometryTarget {
@@ -148,17 +142,21 @@ interface GeometryTarget {
   layout: LayoutName;
 }
 
-type MarqueeSelectionMode = "replace" | "toggle";
-
 type Gesture = CanvasTransformGesture;
 type TransientGeometry = CanvasTransientGeometry;
+type LayoutGesture = CanvasPageHeightGesture<HTMLElement>;
+type MarqueeGesture = CanvasMarqueeGesture;
 
-interface MarqueeGesture {
-  pointerId: number;
-  start: CanvasPoint;
-  initialWidgetIds: readonly string[];
-  selectionMode: MarqueeSelectionMode;
-  current?: CanvasPoint;
+interface SettledGeometryPreview {
+  layout: LayoutName;
+  pageId: string;
+  transient: TransientGeometry;
+}
+
+interface SettledHeightPreview {
+  height: number;
+  layout: LayoutName;
+  pageId: string;
 }
 
 const resizeHandles: readonly ResizeHandle[] = [
@@ -167,6 +165,7 @@ const resizeHandles: readonly ResizeHandle[] = [
 
 export const CanvasEditor = ({
   assets,
+  linkStyles,
   assetUrlFor,
   videoUrlFor,
   page,
@@ -180,17 +179,16 @@ export const CanvasEditor = ({
   onDuplicate,
   onPasteText,
   onLayoutCommit,
-  onTextCommit
+  onTextCommit,
+  onTextCommitPendingChange,
+  onTextSelectionChange
 }: CanvasEditorProps): ReactElement => {
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const heightInputRef = useRef<HTMLInputElement>(null);
   const frameRef = useRef<number | null>(null);
   const layoutAutoScrollFrameRef = useRef<number | null>(null);
-  const gestureRef = useRef<Gesture | null>(null);
-  const layoutGestureRef = useRef<LayoutGesture | null>(null);
-  const marqueeRef = useRef<MarqueeGesture | null>(null);
-  const transientRef = useRef<TransientGeometry | null>(null);
+  const interactionRef = useRef<CanvasInteraction<HTMLElement>>(idleCanvasInteraction());
   const lastRevealedWidgetIdRef = useRef<string | null>(null);
   const heightControlHideTimerRef = useRef<number | null>(null);
   const heightControlHoveredRef = useRef(false);
@@ -205,42 +203,84 @@ export const CanvasEditor = ({
   const onPasteTextRef = useRef(onPasteText);
   const onLayoutCommitRef = useRef(onLayoutCommit);
   const onTextCommitRef = useRef(onTextCommit);
-  const textEditTargetRef = useRef<TextEditTarget | null>(null);
+  const onTextCommitPendingChangeRef = useRef(onTextCommitPendingChange);
   const textEditDraftRef = useRef<TextEditorValue | null>(null);
   const textEditCancelledRef = useRef(false);
   const mountedRef = useRef(true);
   const commitInFlightRef = useRef(false);
   const copiedWidgetPayloadRef = useRef<WidgetClipboardPayload | null>(null);
   const clipboardPasteSequenceRef = useRef<ClipboardPasteSequence | null>(null);
-  const [gesture, setGesture] = useState<Gesture | null>(null);
-  const [transient, setTransient] = useState<TransientGeometry | null>(null);
-  const [marquee, setMarquee] = useState<MarqueeGesture | null>(null);
-  const [transientHeight, setTransientHeight] = useState<number | null>(null);
+  const [interaction, setInteraction] = useState<CanvasInteraction<HTMLElement>>(interactionRef.current);
+  const [settledTransient, setSettledTransient] = useState<SettledGeometryPreview | null>(null);
+  const [settledHeight, setSettledHeight] = useState<SettledHeightPreview | null>(null);
   const [heightControlVisible, setHeightControlVisible] = useState(false);
   const [isHeightInputEditing, setIsHeightInputEditing] = useState(false);
-  const [isLayoutHeightDragging, setIsLayoutHeightDragging] = useState(false);
   const [heightInputValue, setHeightInputValue] = useState(String(page.canvas.minHeight));
   const [isCommitting, setIsCommitting] = useState(false);
   const [availableCanvasSize, setAvailableCanvasSize] = useState({ width: 0, height: 0 });
   const [textHeights, setTextHeights] = useState<Record<string, number>>({});
-  const [editingTextWidgetId, setEditingTextWidgetId] = useState<string | null>(null);
   const [transientText, setTransientText] = useState<TransientText | null>(null);
+
+  const interactionOwnsPageLayout = ownsCanvasInteractionContext(interaction, page.id, page.layout);
+  const gesture = interactionOwnsPageLayout && interaction.kind === "transform" ? interaction.gesture : null;
+  const marquee = interactionOwnsPageLayout && interaction.kind === "marquee" ? interaction.gesture : null;
+  const transient = interactionOwnsPageLayout && interaction.kind === "transform"
+    ? interaction.transient
+    : settledTransient?.pageId === page.id && settledTransient.layout === page.layout
+      ? settledTransient.transient
+      : null;
+  const transientHeight = interactionOwnsPageLayout && interaction.kind === "page-height"
+    ? interaction.gesture.currentHeight
+    : settledHeight?.pageId === page.id && settledHeight.layout === page.layout
+      ? settledHeight.height
+      : null;
+  const isLayoutHeightDragging = interaction.kind === "page-height";
+  const editingTextWidgetId = interaction.kind === "text-edit" ? interaction.session.widgetId : null;
 
   onCommitRef.current = onCommit;
   onDuplicateRef.current = onDuplicate;
   onPasteTextRef.current = onPasteText;
   onLayoutCommitRef.current = onLayoutCommit;
   onTextCommitRef.current = onTextCommit;
+  onTextCommitPendingChangeRef.current = onTextCommitPendingChange;
   pageRef.current = page;
   onSelectionChangeRef.current = onSelectionChange;
+
+  const transitionInteraction = (action: CanvasInteractionAction<HTMLElement>): CanvasInteraction<HTMLElement> => {
+    const next = reduceCanvasInteraction(interactionRef.current, action);
+    interactionRef.current = next;
+    setInteraction(next);
+    return next;
+  };
+
+  const transitionInteractionWithoutRender = (action: CanvasInteractionAction<HTMLElement>): CanvasInteraction<HTMLElement> => {
+    const next = reduceCanvasInteraction(interactionRef.current, action);
+    interactionRef.current = next;
+    return next;
+  };
+
+  const textEditSession = (): Extract<CanvasInteraction<HTMLElement>, { kind: "text-edit" }>["session"] | null =>
+    interactionRef.current.kind === "text-edit" ? interactionRef.current.session : null;
+
+  const reportSelection = (pageId: string, widgetIds: readonly string[]): void => {
+    onSelectionChangeRef.current({ pageId, widgetIds });
+  };
+
+  const clearCanvasTextSelection = (): void => {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    const stage = stageRef.current;
+    if (stage && (stage.contains(range.startContainer) || stage.contains(range.endContainer))) selection.removeAllRanges();
+  };
 
   const renderedPage = useMemo<ResolvedPage>(() => {
     const originalWidgets = page.widgets.map((widget) => {
       const withGeometry = !transient?.duplicate && transient?.geometries[widget.id]
         ? { ...widget, geometry: transient.geometries[widget.id]! }
         : widget;
-      return transientText?.widgetId === widget.id && withGeometry.type === "text"
-        ? { ...withGeometry, content: { ...withGeometry.content, text: transientText.text, colorRanges: transientText.colorRanges } }
+      return transientText?.pageId === page.id && transientText.widgetId === widget.id && withGeometry.type === "text"
+        ? { ...withGeometry, content: { ...withGeometry.content, text: transientText.text, colorRanges: transientText.colorRanges, marks: transientText.marks } }
         : withGeometry;
     });
     const duplicateWidgets = transient?.duplicate
@@ -318,20 +358,44 @@ export const CanvasEditor = ({
     return () => observer.disconnect();
   }, [editingTextWidgetId, renderedPage.widgets]);
 
+  // Canvas intentionally renders the same Text DOM as Preview and public
+  // Viewer. Attach the renderer-owned event layer here too, rather than
+  // creating a Studio-only interpretation of dynamic shadows.
+  useEffect(() => {
+    const stage = stageRef.current;
+    return attachTextShadowEffects(
+      stage?.ownerDocument,
+      stage?.closest(".canvas-editor-shell")
+    );
+  }, [renderedPage]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      const textTarget = textEditTargetRef.current;
+      const textTarget = textEditSession();
       const textDraft = textEditDraftRef.current;
       if (textTarget && !textEditCancelledRef.current && textDraft !== null && !sameTextEditorValue(textDraft, textTarget.originalValue)) {
-        void onTextCommitRef.current({ pageId: textTarget.pageId, widgetId: textTarget.widgetId, ...textDraft });
+        const commit = { pageId: textTarget.pageId, widgetId: textTarget.widgetId, ...textDraft };
+        beginPendingTextCommit(commit);
+        void onTextCommitRef.current(commit).finally(() => endPendingTextCommit(commit));
       }
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       if (layoutAutoScrollFrameRef.current !== null) cancelAnimationFrame(layoutAutoScrollFrameRef.current);
       if (heightControlHideTimerRef.current !== null) window.clearTimeout(heightControlHideTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const activeInteraction = interactionRef.current;
+    if (activeInteraction.kind !== "text-edit" && !ownsCanvasInteractionContext(activeInteraction, page.id, page.layout)) {
+      stopLayoutAutoScroll();
+      transitionInteraction({ type: "reset" });
+    }
+    setSettledTransient((current) => current?.pageId === page.id && current.layout === page.layout ? current : null);
+    setSettledHeight((current) => current?.pageId === page.id && current.layout === page.layout ? current : null);
+    setTransientText((current) => current?.pageId === page.id ? current : null);
+  }, [page.id, page.layout]);
 
   useEffect(() => {
     if (!heightControlEditingRef.current) setHeightInputValue(String(renderedPage.canvas.minHeight));
@@ -350,7 +414,7 @@ export const CanvasEditor = ({
     if (!editingTextWidgetId) return;
     const target = Array.from(stageRef.current?.querySelectorAll<HTMLElement>(".sm-text[data-widget-id]") ?? [])
       .find((element) => element.dataset.widgetId === editingTextWidgetId);
-    const editTarget = textEditTargetRef.current;
+    const editTarget = textEditSession();
     if (!target || !editTarget) return;
     const frame = requestAnimationFrame(() => {
       target.focus({ preventScroll: true });
@@ -381,10 +445,10 @@ export const CanvasEditor = ({
 
   const scheduleHeightControlHide = (): void => {
     clearHeightControlHideTimer();
-    if (heightControlHoveredRef.current || heightControlEditingRef.current || layoutGestureRef.current) return;
+    if (heightControlHoveredRef.current || heightControlEditingRef.current || interactionRef.current.kind === "page-height") return;
     heightControlHideTimerRef.current = window.setTimeout(() => {
       heightControlHideTimerRef.current = null;
-      if (!heightControlHoveredRef.current && !heightControlEditingRef.current && !layoutGestureRef.current) {
+      if (!heightControlHoveredRef.current && !heightControlEditingRef.current && interactionRef.current.kind !== "page-height") {
         setHeightControlVisible(false);
       }
     }, 700);
@@ -401,23 +465,22 @@ export const CanvasEditor = ({
     return designPointFromClient({ x: clientX, y: clientY }, bounds, zoomRef.current);
   };
 
-  const setActiveGesture = (next: Gesture | null): void => {
-    gestureRef.current = next;
-    setGesture(next);
-  };
-
-  const setTransientGeometry = (next: TransientGeometry | null): void => {
-    transientRef.current = next;
-    setTransient(next);
-  };
-
-  const clearGesture = (): void => {
+  const clearInteraction = (): void => {
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     }
-    setActiveGesture(null);
-    setTransientGeometry(null);
+    transitionInteraction({ type: "reset" });
+    setSettledTransient(null);
+    setSettledHeight(null);
+  };
+
+  const beginPendingTextCommit = (commit: TextCommit): void => {
+    onTextCommitPendingChangeRef.current({ commit, pending: true });
+  };
+
+  const endPendingTextCommit = (commit: TextCommit): void => {
+    onTextCommitPendingChangeRef.current({ commit, pending: false });
   };
 
   const stopLayoutAutoScroll = (): void => {
@@ -428,26 +491,30 @@ export const CanvasEditor = ({
   };
 
   const updateLayoutHeightFromPointer = (layoutGesture: LayoutGesture, clientY: number): void => {
-    layoutGesture.lastClientY = clientY;
     const nextHeight = pageHeightForPointer(layoutGesture, clientY, layoutGesture.shell.scrollTop, zoomRef.current);
-    layoutGesture.currentHeight = nextHeight;
-    setTransientHeight(nextHeight);
+    transitionInteraction({
+      type: "update-page-height",
+      gesture: { ...layoutGesture, currentHeight: nextHeight, lastClientY: clientY }
+    });
   };
 
   const scheduleLayoutAutoScroll = (): void => {
     if (layoutAutoScrollFrameRef.current !== null) return;
     layoutAutoScrollFrameRef.current = requestAnimationFrame(() => {
       layoutAutoScrollFrameRef.current = null;
-      const layoutGesture = layoutGestureRef.current;
-      if (!layoutGesture) return;
+      const activeInteraction = interactionRef.current;
+      if (activeInteraction.kind !== "page-height") return;
+      const layoutGesture = activeInteraction.gesture;
       const visualStep = layoutEdgeScrollStep(layoutGesture.shell.getBoundingClientRect().bottom, layoutGesture.lastClientY);
       if (visualStep === 0) return;
 
       // Grow by exactly the distance we scroll. This keeps the bottom handle
       // beneath the pointer while the content continues beyond the viewport.
       const nextHeight = pageHeightAfterAutoScroll(layoutGesture.currentHeight, visualStep, zoomRef.current);
-      layoutGesture.currentHeight = nextHeight;
-      setTransientHeight(nextHeight);
+      transitionInteraction({
+        type: "update-page-height",
+        gesture: { ...layoutGesture, currentHeight: nextHeight }
+      });
       const maximumScrollTop = Math.max(0, layoutGesture.shell.scrollHeight - layoutGesture.shell.clientHeight);
       layoutGesture.shell.scrollTop = Math.min(maximumScrollTop, layoutGesture.shell.scrollTop + visualStep);
       scheduleLayoutAutoScroll();
@@ -461,19 +528,19 @@ export const CanvasEditor = ({
     if (commitInFlightRef.current) return;
     const commits = geometryCommitsFor(target, current);
     if (commits.length === 0) {
-      setTransientGeometry(null);
+      setSettledTransient(null);
       return;
     }
 
     commitInFlightRef.current = true;
     setIsCommitting(true);
-    setTransientGeometry({ geometries: current, duplicate: false });
+    setSettledTransient({ pageId: target.pageId, layout: target.layout, transient: { geometries: current, duplicate: false } });
     try {
       await onCommitRef.current(commits);
     } finally {
       commitInFlightRef.current = false;
       setIsCommitting(false);
-      setTransientGeometry(null);
+      setSettledTransient((settled) => settled?.pageId === target.pageId && settled.layout === target.layout ? null : settled);
     }
   };
 
@@ -482,9 +549,13 @@ export const CanvasEditor = ({
     widget: ResolvedWidget,
     mode: CanvasTransformMode
   ): void => {
-    if (disabled || commitInFlightRef.current || gestureRef.current) return;
+    if (disabled || commitInFlightRef.current || interactionRef.current.kind !== "idle") return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
+    // A Canvas gesture explicitly starts a new widget/canvas selection. Unlike
+    // settings controls, it must release any retained text range so a later
+    // Color action cannot reuse stale words.
+    clearCanvasTextSelection();
     // Shift-clicking a Canvas widget is a true selection toggle. Alt+Shift is
     // reserved for the documented duplicate-and-axis-lock gesture, so it
     // remains additive before copying the selection.
@@ -500,7 +571,7 @@ export const CanvasEditor = ({
     event.preventDefault();
     event.stopPropagation();
     overlayRef.current?.focus();
-    onSelectionChange(selectedIds);
+    reportSelection(page.id, selectedIds);
     // A Shift interaction that removes this widget is purely a selection
     // gesture even if the pointer then travels; do not unexpectedly move the
     // remaining selected widgets underneath it.
@@ -520,8 +591,7 @@ export const CanvasEditor = ({
     const widgetIds = movable.map((candidate) => candidate.id);
     const initial = Object.fromEntries(movable.map((candidate) => [candidate.id, displayedGeometry(candidate)]));
     const duplicate = mode.kind === "move" && event.altKey;
-    setTransientGeometry({ geometries: initial, duplicate });
-    setActiveGesture({
+    const nextGesture: Gesture = {
       pageId: page.id,
       layout: page.layout,
       widgetIds,
@@ -530,6 +600,11 @@ export const CanvasEditor = ({
       start: point,
       mode,
       duplicate
+    };
+    transitionInteraction({
+      type: "begin-transform",
+      gesture: nextGesture,
+      transient: { geometries: initial, duplicate }
     });
   };
 
@@ -537,86 +612,91 @@ export const CanvasEditor = ({
     if (disabled || commitInFlightRef.current || widget.type !== "text") return;
     event.preventDefault();
     event.stopPropagation();
-    clearGesture();
+    clearInteraction();
     textEditCancelledRef.current = false;
-    textEditDraftRef.current = { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])] };
-    textEditTargetRef.current = {
+    textEditDraftRef.current = { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])], marks: [...(widget.content.marks ?? [])] };
+    const session = {
       pageId: page.id,
+      layout: page.layout,
       widgetId: widget.id,
-      originalValue: { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])] },
+      originalValue: { text: widget.content.text, colorRanges: [...(widget.content.colorRanges ?? [])], marks: [...(widget.content.marks ?? [])] },
       clientX: event.clientX,
       clientY: event.clientY
     };
-    onSelectionChange([widget.id]);
-    setEditingTextWidgetId(widget.id);
+    reportSelection(page.id, [widget.id]);
+    transitionInteraction({ type: "begin-text-edit", session });
   };
 
   const cancelTextEditing = (): void => {
     textEditCancelledRef.current = true;
     textEditDraftRef.current = null;
-    setEditingTextWidgetId(null);
+    transitionInteraction({ type: "reset" });
     setTransientText(null);
   };
 
   const finishTextEditing = (value: TextEditorValue): void => {
-    const target = textEditTargetRef.current;
+    const target = textEditSession();
     if (!target) return;
     if (textEditCancelledRef.current) {
       textEditCancelledRef.current = false;
       textEditDraftRef.current = null;
-      textEditTargetRef.current = null;
-      setEditingTextWidgetId(null);
+      transitionInteraction({ type: "finish-text-edit", widgetId: target.widgetId });
       setTransientText(null);
       return;
     }
 
-    textEditTargetRef.current = null;
     textEditDraftRef.current = null;
-    setEditingTextWidgetId(null);
+    transitionInteraction({ type: "finish-text-edit", widgetId: target.widgetId });
     if (sameTextEditorValue(value, target.originalValue)) return;
 
-    setTransientText({ widgetId: target.widgetId, ...value });
+    setTransientText({ pageId: target.pageId, widgetId: target.widgetId, ...value });
     // Let the pointer/click that caused blur complete before the global busy
     // state disables its destination control. The command still retains the
     // page/widget ownership captured at the start of this edit.
+    const commit = { pageId: target.pageId, widgetId: target.widgetId, ...value };
+    beginPendingTextCommit(commit);
     window.setTimeout(() => {
-      void onTextCommitRef.current({ pageId: target.pageId, widgetId: target.widgetId, ...value }).finally(() => {
+      void onTextCommitRef.current(commit).finally(() => {
+        endPendingTextCommit(commit);
         if (!mountedRef.current) return;
-        setTransientText((current) => current?.widgetId === target.widgetId && sameTextEditorValue(current, value) ? null : current);
+        setTransientText((current) => current?.pageId === target.pageId && current.widgetId === target.widgetId && sameTextEditorValue(current, value) ? null : current);
       });
     }, 0);
   };
 
   useEffect(() => {
     if (!editingTextWidgetId) return;
-    const stillOwnsEditingTarget = selectedWidgetId === editingTextWidgetId && textEditTargetRef.current?.pageId === page.id;
+    const activeTextSession = textEditSession();
+    const stillOwnsEditingTarget = selectedWidgetId === editingTextWidgetId
+      && activeTextSession?.pageId === page.id
+      && activeTextSession.layout === page.layout;
     if (stillOwnsEditingTarget) return;
-    finishTextEditing(textEditDraftRef.current ?? textEditTargetRef.current?.originalValue ?? { text: "", colorRanges: [] });
-  }, [editingTextWidgetId, page.id, selectedWidgetId]);
+    finishTextEditing(textEditDraftRef.current ?? activeTextSession?.originalValue ?? { text: "", colorRanges: [], marks: [] });
+  }, [editingTextWidgetId, page.id, page.layout, selectedWidgetId]);
 
   const handlePointerMove = (event: globalThis.PointerEvent): void => {
-    const layoutGesture = layoutGestureRef.current;
-    if (layoutGesture?.pointerId === event.pointerId) {
+    const activeInteraction = interactionRef.current;
+    if (activeInteraction.kind === "page-height" && activeInteraction.gesture.pointerId === event.pointerId) {
+      const layoutGesture = activeInteraction.gesture;
       event.preventDefault();
       updateLayoutHeightFromPointer(layoutGesture, event.clientY);
       if (layoutEdgeScrollStep(layoutGesture.shell.getBoundingClientRect().bottom, event.clientY) > 0) scheduleLayoutAutoScroll();
       else stopLayoutAutoScroll();
       return;
     }
-    const marqueeGesture = marqueeRef.current;
-    if (marqueeGesture?.pointerId === event.pointerId) {
+    if (activeInteraction.kind === "marquee" && activeInteraction.gesture.pointerId === event.pointerId) {
+      const marqueeGesture = activeInteraction.gesture;
       event.preventDefault();
       const point = getCanvasPoint(event.clientX, event.clientY);
       if (!point) return;
       const nextMarquee = marqueeGesture.selectionMode === "replace" && event.shiftKey
         ? { ...marqueeGesture, selectionMode: "toggle" as const, current: point }
         : { ...marqueeGesture, current: point };
-      marqueeRef.current = nextMarquee;
-      setMarquee(nextMarquee);
+      transitionInteraction({ type: "update-marquee", gesture: nextMarquee });
       return;
     }
-    const active = gestureRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
+    if (activeInteraction.kind !== "transform" || activeInteraction.gesture.pointerId !== event.pointerId) return;
+    const active = activeInteraction.gesture;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
     event.preventDefault();
@@ -626,13 +706,16 @@ export const CanvasEditor = ({
       constrainToAxis: event.shiftKey,
       ...(activePage.guides.snap ? { snap: (geometry: Geometry) => snapGeometryToGrid(geometry, activePage) } : {})
     });
-    gestureRef.current = update.gesture;
-    transientRef.current = update.transient;
+    transitionInteractionWithoutRender({
+      type: "update-transform",
+      gesture: update.gesture,
+      transient: update.transient
+    });
 
     if (frameRef.current === null) {
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null;
-        setTransient(transientRef.current);
+        setInteraction(interactionRef.current);
       });
     }
   };
@@ -641,23 +724,22 @@ export const CanvasEditor = ({
     if (commitInFlightRef.current) return;
     commitInFlightRef.current = true;
     setIsCommitting(true);
-    setTransientHeight(minHeight);
+    setSettledHeight({ pageId: target.pageId, layout: target.layout, height: minHeight });
     void onLayoutCommitRef.current({ ...target, minHeight }).finally(() => {
       commitInFlightRef.current = false;
       setIsCommitting(false);
-      setTransientHeight(null);
+      setSettledHeight((settled) => settled?.pageId === target.pageId && settled.layout === target.layout ? null : settled);
     });
   };
 
   const handlePointerUp = (event: globalThis.PointerEvent): void => {
-    const layoutGesture = layoutGestureRef.current;
-    if (layoutGesture?.pointerId === event.pointerId) {
-      layoutGestureRef.current = null;
+    const activeInteraction = interactionRef.current;
+    if (activeInteraction.kind === "page-height" && activeInteraction.gesture.pointerId === event.pointerId) {
+      const layoutGesture = activeInteraction.gesture;
+      transitionInteraction({ type: "finish-pointer", pointerId: event.pointerId });
       stopLayoutAutoScroll();
-      setIsLayoutHeightDragging(false);
       const nextHeight = layoutGesture.currentHeight;
       if (nextHeight === layoutGesture.initialHeight) {
-        setTransientHeight(null);
         scheduleHeightControlHide();
         return;
       }
@@ -665,39 +747,39 @@ export const CanvasEditor = ({
       scheduleHeightControlHide();
       return;
     }
-    const marqueeGesture = marqueeRef.current;
-    if (marqueeGesture?.pointerId === event.pointerId) {
-      marqueeRef.current = null;
+    if (activeInteraction.kind === "marquee" && activeInteraction.gesture.pointerId === event.pointerId) {
+      const marqueeGesture = activeInteraction.gesture;
+      transitionInteraction({ type: "finish-pointer", pointerId: event.pointerId });
       const point = getCanvasPoint(event.clientX, event.clientY);
-      setMarquee(null);
       if (!point) return;
       const bounds = canvasBoundsFromPoints(marqueeGesture.start, point);
       const selected = pageRef.current.widgets
         .filter((widget) => boundsOverlap(visualBoundsForGeometry(displayedGeometryRef.current(widget)), bounds))
         .map((widget) => widget.id);
-      onSelectionChangeRef.current(marqueeGesture.selectionMode === "toggle"
+      reportSelection(marqueeGesture.pageId, marqueeGesture.selectionMode === "toggle"
         ? toggleSelectedWidgetIds(marqueeGesture.initialWidgetIds, selected)
         : selected);
       return;
     }
-    const active = gestureRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    const current = transientRef.current?.geometries ?? active.initial;
+    if (activeInteraction.kind !== "transform" || activeInteraction.gesture.pointerId !== event.pointerId) return;
+    const active = activeInteraction.gesture;
+    const current = activeInteraction.transient.geometries;
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
-      setTransient(transientRef.current);
+      setInteraction(interactionRef.current);
     }
-    setActiveGesture(null);
+    transitionInteraction({ type: "finish-pointer", pointerId: event.pointerId });
+    setSettledTransient({ pageId: active.pageId, layout: active.layout, transient: { geometries: current, duplicate: active.duplicate } });
     if (active.duplicate) {
       commitInFlightRef.current = true;
       setIsCommitting(true);
       void onDuplicateRef.current({ pageId: active.pageId, layout: active.layout, geometries: current }).then((widgetIds) => {
-        if (widgetIds) onSelectionChangeRef.current(widgetIds);
+        if (widgetIds) reportSelection(active.pageId, widgetIds);
       }).finally(() => {
         commitInFlightRef.current = false;
         setIsCommitting(false);
-        setTransientGeometry(null);
+        setSettledTransient((settled) => settled?.pageId === active.pageId && settled.layout === active.layout ? null : settled);
       });
       return;
     }
@@ -705,37 +787,38 @@ export const CanvasEditor = ({
   };
 
   const handlePointerCancel = (event: globalThis.PointerEvent): void => {
-    if (layoutGestureRef.current?.pointerId === event.pointerId) {
-      layoutGestureRef.current = null;
+    const activeInteraction = interactionRef.current;
+    if (activeInteraction.kind === "page-height" && activeInteraction.gesture.pointerId === event.pointerId) {
+      transitionInteraction({ type: "finish-pointer", pointerId: event.pointerId });
       stopLayoutAutoScroll();
-      setIsLayoutHeightDragging(false);
-      setTransientHeight(null);
       scheduleHeightControlHide();
       return;
     }
-    if (marqueeRef.current?.pointerId === event.pointerId) {
-      marqueeRef.current = null;
-      setMarquee(null);
+    if (activeInteraction.kind === "marquee" && activeInteraction.gesture.pointerId === event.pointerId) {
+      transitionInteraction({ type: "finish-pointer", pointerId: event.pointerId });
       return;
     }
-    if (gestureRef.current?.pointerId === event.pointerId) {
-      clearGesture();
+    if (activeInteraction.kind === "transform" && activeInteraction.gesture.pointerId === event.pointerId) {
+      clearInteraction();
     }
   };
 
   const beginMarquee = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (disabled || commitInFlightRef.current || gestureRef.current || layoutGestureRef.current || marqueeRef.current) return;
+    if (disabled || commitInFlightRef.current || interactionRef.current.kind !== "idle") return;
     const point = getCanvasPoint(event.clientX, event.clientY);
     if (!point) return;
+    clearCanvasTextSelection();
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    marqueeRef.current = {
+    const nextMarquee: MarqueeGesture = {
+      layout: page.layout,
+      pageId: page.id,
       pointerId: event.pointerId,
       start: point,
       initialWidgetIds: [...selectedWidgetIds],
       selectionMode: event.shiftKey ? "toggle" : "replace"
     };
-    setMarquee(marqueeRef.current);
+    transitionInteraction({ type: "begin-marquee", gesture: nextMarquee });
     overlayRef.current?.focus();
   };
 
@@ -761,7 +844,7 @@ export const CanvasEditor = ({
     if (
       disabled ||
       commitInFlightRef.current ||
-      gestureRef.current ||
+      interactionRef.current.kind !== "idle" ||
       payload.pageId !== page.id ||
       payload.layout !== page.layout
     ) return false;
@@ -779,7 +862,7 @@ export const CanvasEditor = ({
     commitInFlightRef.current = true;
     setIsCommitting(true);
     void onDuplicateRef.current({ pageId: page.id, layout: page.layout, geometries }).then((widgetIds) => {
-      if (widgetIds) onSelectionChangeRef.current(widgetIds);
+      if (widgetIds) reportSelection(page.id, widgetIds);
     }).finally(() => {
       commitInFlightRef.current = false;
       setIsCommitting(false);
@@ -789,12 +872,12 @@ export const CanvasEditor = ({
 
   const pastePlainText = (text: string): boolean => {
     const normalizedText = normalizeClipboardText(text);
-    if (disabled || commitInFlightRef.current || gestureRef.current || normalizedText.trim().length === 0) return false;
+    if (disabled || commitInFlightRef.current || interactionRef.current.kind !== "idle" || normalizedText.trim().length === 0) return false;
 
     commitInFlightRef.current = true;
     setIsCommitting(true);
     void onPasteTextRef.current({ pageId: page.id, text: normalizedText }).then((widgetId) => {
-      if (widgetId) onSelectionChangeRef.current([widgetId]);
+      if (widgetId) reportSelection(page.id, [widgetId]);
     }).finally(() => {
       commitInFlightRef.current = false;
       setIsCommitting(false);
@@ -844,19 +927,14 @@ export const CanvasEditor = ({
     if (disabled || commitInFlightRef.current || isEditableTarget(event.target)) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      layoutGestureRef.current = null;
       stopLayoutAutoScroll();
-      setIsLayoutHeightDragging(false);
-      setTransientHeight(null);
       setHeightInputEditing(false);
-      marqueeRef.current = null;
-      setMarquee(null);
-      clearGesture();
+      clearInteraction();
       return;
     }
 
     if (event.key === "Backspace" || event.key === "Delete") {
-      if (gestureRef.current || selectedWidgetIds.length === 0) return;
+      if (interactionRef.current.kind !== "idle" || selectedWidgetIds.length === 0) return;
       event.preventDefault();
       // Treat deletion like any other Canvas mutation. Without this local
       // guard a quick repeated keypress could enqueue a second stale delete
@@ -865,7 +943,7 @@ export const CanvasEditor = ({
       setIsCommitting(true);
       void onDelete({ pageId: page.id, widgetIds: selectedWidgetIds })
         .then((deleted) => {
-          if (deleted) onSelectionChange([]);
+          if (deleted) reportSelection(page.id, []);
         })
         .finally(() => {
           commitInFlightRef.current = false;
@@ -874,7 +952,7 @@ export const CanvasEditor = ({
       return;
     }
 
-    if (gestureRef.current || selectedWidgets.length === 0) return;
+    if (interactionRef.current.kind !== "idle" || selectedWidgets.length === 0) return;
 
     const increment = event.shiftKey ? 10 : 1;
     const delta = keyDelta(event.key, increment);
@@ -904,7 +982,7 @@ export const CanvasEditor = ({
   }, []);
 
   const beginLayoutHeightGesture = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (disabled || commitInFlightRef.current || gestureRef.current || layoutGestureRef.current) return;
+    if (disabled || commitInFlightRef.current || interactionRef.current.kind !== "idle") return;
     const stageBounds = stageRef.current?.getBoundingClientRect();
     const shell = stageRef.current?.closest(".canvas-editor-shell") as HTMLElement | null;
     const shellBounds = shell?.getBoundingClientRect();
@@ -917,8 +995,7 @@ export const CanvasEditor = ({
     event.currentTarget.focus({ preventScroll: true });
     showHeightControl();
     setHeightInputEditing(false);
-    setIsLayoutHeightDragging(true);
-    layoutGestureRef.current = {
+    const nextLayoutGesture: LayoutGesture = {
       pointerId: event.pointerId,
       pageId: page.id,
       layout: page.layout,
@@ -933,11 +1010,11 @@ export const CanvasEditor = ({
       currentHeight: renderedPage.canvas.minHeight,
       lastClientY: event.clientY
     };
-    setTransientHeight(renderedPage.canvas.minHeight);
+    transitionInteraction({ type: "begin-page-height", gesture: nextLayoutGesture });
   };
 
   const beginHeightInputEdit = (): void => {
-    if (disabled || commitInFlightRef.current || layoutGestureRef.current) return;
+    if (disabled || commitInFlightRef.current || interactionRef.current.kind !== "idle") return;
     showHeightControl();
     setHeightInputValue(String(renderedPage.canvas.minHeight));
     setHeightInputEditing(true);
@@ -973,7 +1050,8 @@ export const CanvasEditor = ({
     onCommit: finishTextEditing,
     onInput: (value: TextEditorValue): void => {
       textEditDraftRef.current = value;
-    }
+    },
+    onSelectionChange: (): void => onTextSelectionChange?.({ pageId: page.id, widgetId: editingTextWidgetId })
   };
   return (
     <div className="canvas-editor-shell">
@@ -1025,8 +1103,8 @@ export const CanvasEditor = ({
               >
                 {renderedPage.widgets.map((widget) => (
                   textEditor && widget.id === editingTextWidgetId && isResolvedTextWidget(widget)
-                    ? <EditableTextWidget editor={textEditor} key={widget.id} widget={widget} />
-                    : <ViewerWidget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} widget={widget} />
+                    ? <EditableTextWidget editor={textEditor} key={widget.id} linkStyle={linkStyleForId(widget.style.linkStyleId, linkStyles)} widget={widget} />
+                    : <ViewerWidget assetUrlFor={assetUrlFor} assets={assets} key={widget.id} {...(linkStyles ? { linkStyles } : {})} widget={widget} />
                 ))}
               </ViewerCanvas>
               <GuideOverlay page={renderedPage} />
@@ -1151,10 +1229,8 @@ export const CanvasEditor = ({
                 onKeyDown={(event) => {
                   if (event.key !== "Escape") return;
                   event.preventDefault();
-                  layoutGestureRef.current = null;
                   stopLayoutAutoScroll();
-                  setIsLayoutHeightDragging(false);
-                  setTransientHeight(null);
+                  if (interactionRef.current.kind === "page-height") transitionInteraction({ type: "reset" });
                   scheduleHeightControlHide();
                 }}
                 onPointerDown={beginLayoutHeightGesture}

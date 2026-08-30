@@ -159,6 +159,36 @@ export class DraftSession<Project extends DraftSessionProject, Assets> {
     return this.load(projectId);
   }
 
+  /**
+   * Reconciles an external write (for example, a workspace-global style
+   * propagation) without temporarily dropping the current project. Keeping the
+   * route payload mounted preserves Canvas selection and its contextual panel;
+   * history still clears because its inverse commands target the old version.
+   */
+  public async refreshExternal(projectId = this.#project?.id): Promise<DraftLoadResult<Project>> {
+    if (!projectId || this.#project?.id !== projectId || this.hasPendingWrites) return { kind: "stale" };
+    const loadToken = ++this.#loadToken;
+    this.#advanceWriteGeneration();
+    this.#loadingProjectId = projectId;
+    this.#clearHistory();
+    this.#emit();
+
+    try {
+      const payload = await this.#transport.load(projectId);
+      if (loadToken !== this.#loadToken) return { kind: "stale" };
+      this.#assertPayloadProjectId(payload, projectId);
+      this.#acceptPayload(payload);
+      this.#loadingProjectId = null;
+      this.#emit();
+      return { kind: "loaded", project: payload.project };
+    } catch (error) {
+      if (loadToken !== this.#loadToken) return { kind: "stale" };
+      this.#loadingProjectId = null;
+      this.#emit();
+      return { error, kind: "failed" };
+    }
+  }
+
   public save(
     commands: readonly CanonicalProjectCommand[],
     { recordHistory = true }: { recordHistory?: boolean } = {}

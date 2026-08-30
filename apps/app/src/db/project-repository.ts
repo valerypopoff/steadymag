@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { and, desc, eq, sql } from "drizzle-orm";
 
-import { migrateProjectDocument, type AssetManifest, type ProjectDocument } from "@steadymag/document-model";
+import { migrateProjectDocument, type AssetManifest, type ProjectDocument, type ProjectLinkStyleLibrary, type ProjectTextStyleLibrary } from "@steadymag/document-model";
 
 import type { Database } from "./client.js";
-import { projectCollections, projectRevisionAssets, projectRevisions, projects } from "./schema.js";
+import { projectCollections, projectRevisionAssets, projectRevisions, projects, workspaces, workspaceFontLibraries, workspaceLinkStyleLibraries, workspaceTextStyleLibraries } from "./schema.js";
 import type {
   ProjectCollectionRecord,
   ProjectRecord,
   ProjectRepository,
-  PublishedRevisionRecord
+  PublishedRevisionRecord,
+  WorkspaceLinkStyleLibraryRecord,
+  WorkspaceStyleLibraries,
+  WorkspaceTextStyleLibraryRecord
 } from "../services/project-service.js";
 
 export class PostgresProjectRepository implements ProjectRepository {
@@ -35,6 +39,56 @@ export class PostgresProjectRepository implements ProjectRepository {
     return toProjectRecord(created);
   }
 
+  public async createWithWorkspaceStyleLibraries(input: {
+    workspaceId: string;
+    create: (libraries: WorkspaceStyleLibraries) => ProjectRecord;
+  }): Promise<ProjectRecord> {
+    return this.database.transaction(async (transaction) => {
+      // Use the same workspace lock and order as global-style propagation.
+      // Otherwise a project inserted after propagation has enumerated drafts
+      // could be created from an older library and permanently miss a style.
+      await transaction.select({ id: workspaces.id }).from(workspaces)
+        .where(eq(workspaces.id, input.workspaceId))
+        .for("update");
+      const [textLibrary] = await transaction.select({
+        styles: workspaceTextStyleLibraries.styles,
+        version: workspaceTextStyleLibraries.version
+      }).from(workspaceTextStyleLibraries)
+        .where(eq(workspaceTextStyleLibraries.workspaceId, input.workspaceId))
+        .limit(1);
+      const [linkLibrary] = await transaction.select({
+        styles: workspaceLinkStyleLibraries.styles,
+        version: workspaceLinkStyleLibraries.version
+      }).from(workspaceLinkStyleLibraries)
+        .where(eq(workspaceLinkStyleLibraries.workspaceId, input.workspaceId))
+        .limit(1);
+      const project = input.create({
+        textStyles: {
+          styles: Array.isArray(textLibrary?.styles) ? structuredClone(textLibrary.styles) as ProjectTextStyleLibrary : [],
+          version: textLibrary?.version ?? 0
+        },
+        linkStyles: {
+          styles: Array.isArray(linkLibrary?.styles) ? structuredClone(linkLibrary.styles) as ProjectLinkStyleLibrary : [],
+          version: linkLibrary?.version ?? 0
+        }
+      });
+      const [created] = await transaction.insert(projects).values({
+        id: project.id,
+        workspaceId: project.workspaceId,
+        collectionId: project.collectionId,
+        name: project.name,
+        slug: project.slug,
+        draftDocument: project.draftDocument,
+        draftVersion: project.draftVersion,
+        publishedRevisionId: project.publishedRevisionId,
+        createdAt: project.createdAt,
+        updatedAt: project.updatedAt
+      }).returning();
+      if (!created) throw new Error("Project insert returned no row");
+      return toProjectRecord(created);
+    });
+  }
+
   public async list(workspaceId: string): Promise<ProjectRecord[]> {
     const rows = await this.database.select().from(projects)
       .where(eq(projects.workspaceId, workspaceId))
@@ -47,6 +101,192 @@ export class PostgresProjectRepository implements ProjectRepository {
       .where(and(eq(projects.workspaceId, workspaceId), eq(projects.id, projectId)))
       .limit(1);
     return row ? toProjectRecord(row) : null;
+  }
+
+  public async getWorkspaceFontLibrary(workspaceId: string): Promise<string[]> {
+    const [row] = await this.database.select({ fontIds: workspaceFontLibraries.fontIds })
+      .from(workspaceFontLibraries)
+      .where(eq(workspaceFontLibraries.workspaceId, workspaceId))
+      .limit(1);
+    return Array.isArray(row?.fontIds)
+      ? row.fontIds.filter((fontId): fontId is string => typeof fontId === "string")
+      : [];
+  }
+
+  public async rememberWorkspaceFont(workspaceId: string, fontId: string): Promise<void> {
+    await this.database.transaction(async (transaction) => {
+      // Serialising per workspace prevents two simultaneous Library actions
+      // from each replacing the other's remembered choice.
+      await transaction.select({ id: workspaces.id }).from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .for("update");
+      const [existing] = await transaction.select({ fontIds: workspaceFontLibraries.fontIds })
+        .from(workspaceFontLibraries)
+        .where(eq(workspaceFontLibraries.workspaceId, workspaceId))
+        .limit(1);
+      const current = Array.isArray(existing?.fontIds)
+        ? existing.fontIds.filter((candidate): candidate is string => typeof candidate === "string")
+        : [];
+      if (current.includes(fontId)) return;
+
+      const fontIds = [...current, fontId];
+      if (existing) {
+        await transaction.update(workspaceFontLibraries).set({ fontIds, updatedAt: new Date() })
+          .where(eq(workspaceFontLibraries.workspaceId, workspaceId));
+      } else {
+        await transaction.insert(workspaceFontLibraries).values({ workspaceId, fontIds });
+      }
+    });
+  }
+
+  public async getWorkspaceTextStyleLibrary(workspaceId: string): Promise<WorkspaceTextStyleLibraryRecord> {
+    const [row] = await this.database.select({
+      styles: workspaceTextStyleLibraries.styles,
+      version: workspaceTextStyleLibraries.version
+    }).from(workspaceTextStyleLibraries)
+      .where(eq(workspaceTextStyleLibraries.workspaceId, workspaceId))
+      .limit(1);
+    return {
+      styles: Array.isArray(row?.styles) ? structuredClone(row.styles) as ProjectTextStyleLibrary : [],
+      version: row?.version ?? 0
+    };
+  }
+
+  public async getWorkspaceLinkStyleLibrary(workspaceId: string): Promise<WorkspaceLinkStyleLibraryRecord> {
+    const [row] = await this.database.select({
+      styles: workspaceLinkStyleLibraries.styles,
+      version: workspaceLinkStyleLibraries.version
+    }).from(workspaceLinkStyleLibraries)
+      .where(eq(workspaceLinkStyleLibraries.workspaceId, workspaceId))
+      .limit(1);
+    return {
+      styles: Array.isArray(row?.styles) ? structuredClone(row.styles) as ProjectLinkStyleLibrary : [],
+      version: row?.version ?? 0
+    };
+  }
+
+  public async synchronizeWorkspaceTextStyleLibrary(input: {
+    workspaceId: string;
+    expectedVersion: number;
+    styles: ProjectTextStyleLibrary;
+    transformProject: (project: ProjectRecord) => ProjectDocument;
+  }): Promise<WorkspaceTextStyleLibraryRecord | null> {
+    return this.database.transaction(async (transaction) => {
+      // Serialise global-style edits first, then lock every target draft so a
+      // normal command cannot interleave halfway through workspace propagation.
+      await transaction.select({ id: workspaces.id }).from(workspaces)
+        .where(eq(workspaces.id, input.workspaceId))
+        .for("update");
+      const [currentLibrary] = await transaction.select({
+        styles: workspaceTextStyleLibraries.styles,
+        version: workspaceTextStyleLibraries.version
+      }).from(workspaceTextStyleLibraries)
+        .where(eq(workspaceTextStyleLibraries.workspaceId, input.workspaceId))
+        .limit(1)
+        .for("update");
+      const currentVersion = currentLibrary?.version ?? 0;
+      if (currentVersion !== input.expectedVersion) return null;
+      const currentStyles = Array.isArray(currentLibrary?.styles)
+        ? currentLibrary.styles as ProjectTextStyleLibrary
+        : [];
+      // Editing and saving an unchanged library must not create a workspace-
+      // wide draft revision or invalidate every open editor's history.
+      if (isDeepStrictEqual(currentStyles, input.styles)) {
+        return { styles: structuredClone(currentStyles), version: currentVersion };
+      }
+
+      const rows = await transaction.select().from(projects)
+        .where(eq(projects.workspaceId, input.workspaceId))
+        .for("update");
+      const now = new Date();
+      for (const row of rows) {
+        const project = toProjectRecord(row);
+        const draftDocument = input.transformProject(project);
+        await transaction.update(projects).set({
+          draftDocument,
+          draftVersion: project.draftVersion + 1,
+          updatedAt: now
+        }).where(eq(projects.id, project.id));
+      }
+
+      const version = currentVersion + 1;
+      if (currentLibrary) {
+        await transaction.update(workspaceTextStyleLibraries).set({
+          styles: input.styles,
+          version,
+          updatedAt: now
+        }).where(eq(workspaceTextStyleLibraries.workspaceId, input.workspaceId));
+      } else {
+        await transaction.insert(workspaceTextStyleLibraries).values({
+          workspaceId: input.workspaceId,
+          styles: input.styles,
+          version,
+          updatedAt: now
+        });
+      }
+      return { styles: structuredClone(input.styles), version };
+    });
+  }
+
+  public async synchronizeWorkspaceLinkStyleLibrary(input: {
+    workspaceId: string;
+    expectedVersion: number;
+    styles: ProjectLinkStyleLibrary;
+    transformProject: (project: ProjectRecord) => ProjectDocument;
+  }): Promise<WorkspaceLinkStyleLibraryRecord | null> {
+    return this.database.transaction(async (transaction) => {
+      // Share the workspace lock with Text styles and project creation so
+      // every new document sees one coherent pair of Global libraries.
+      await transaction.select({ id: workspaces.id }).from(workspaces)
+        .where(eq(workspaces.id, input.workspaceId))
+        .for("update");
+      const [currentLibrary] = await transaction.select({
+        styles: workspaceLinkStyleLibraries.styles,
+        version: workspaceLinkStyleLibraries.version
+      }).from(workspaceLinkStyleLibraries)
+        .where(eq(workspaceLinkStyleLibraries.workspaceId, input.workspaceId))
+        .limit(1)
+        .for("update");
+      const currentVersion = currentLibrary?.version ?? 0;
+      if (currentVersion !== input.expectedVersion) return null;
+      const currentStyles = Array.isArray(currentLibrary?.styles)
+        ? currentLibrary.styles as ProjectLinkStyleLibrary
+        : [];
+      if (isDeepStrictEqual(currentStyles, input.styles)) {
+        return { styles: structuredClone(currentStyles), version: currentVersion };
+      }
+
+      const rows = await transaction.select().from(projects)
+        .where(eq(projects.workspaceId, input.workspaceId))
+        .for("update");
+      const now = new Date();
+      for (const row of rows) {
+        const project = toProjectRecord(row);
+        const draftDocument = input.transformProject(project);
+        await transaction.update(projects).set({
+          draftDocument,
+          draftVersion: project.draftVersion + 1,
+          updatedAt: now
+        }).where(eq(projects.id, project.id));
+      }
+
+      const version = currentVersion + 1;
+      if (currentLibrary) {
+        await transaction.update(workspaceLinkStyleLibraries).set({
+          styles: input.styles,
+          version,
+          updatedAt: now
+        }).where(eq(workspaceLinkStyleLibraries.workspaceId, input.workspaceId));
+      } else {
+        await transaction.insert(workspaceLinkStyleLibraries).values({
+          workspaceId: input.workspaceId,
+          styles: input.styles,
+          version,
+          updatedAt: now
+        });
+      }
+      return { styles: structuredClone(input.styles), version };
+    });
   }
 
   public async createCollection(collection: ProjectCollectionRecord): Promise<ProjectCollectionRecord> {

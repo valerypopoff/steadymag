@@ -1,5 +1,10 @@
 import { layoutScaleFor } from "@steadymag/document-model/layout-scale";
 
+import { attachTextShadowEffects } from "./text-shadow-effects.js";
+import { attachTextDraggableEffects } from "./text-draggable-effects.js";
+import { attachTextAnimationEffects } from "./text-animation-effects.js";
+import { attachStickyEdgeEffects } from "./sticky-edge-effects.js";
+
 interface ViewerScaleElement extends HTMLElement {
   dataset: DOMStringMap & {
     canvasHeight?: string;
@@ -69,4 +74,40 @@ export const attachViewerLayoutScale = (ownerDocument?: Document): (() => void) 
   };
 };
 
-if (typeof document !== "undefined") attachViewerLayoutScale(document);
+/** Handles the two Readymag-style Text link actions that cannot be represented
+ * by a safe static URL. Ordinary web/contact/page/anchor links remain plain
+ * anchors and work with JavaScript disabled. */
+export const attachViewerTextLinkActions = (ownerDocument?: Document): (() => void) => {
+  const documentForViewer = ownerDocument ?? globalThis.document;
+  if (!documentForViewer) return () => {};
+  const onClick = (event: MouseEvent): void => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const targetNode = event.target as Element | null;
+    // `instanceof Element` is realm-specific (and awkward for an embedded
+    // Viewer/test document). The only required contract is the native
+    // `closest()` method on the event target.
+    const target = typeof targetNode?.closest === "function"
+      ? targetNode.closest<HTMLAnchorElement>("a[data-sm-text-link-action]")
+      : null;
+    if (!target) return;
+    const action = target.dataset.smTextLinkAction;
+    if (action === "scroll-top") {
+      event.preventDefault();
+      documentForViewer.getElementById("sm-viewer-top")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (action === "go-back") {
+      event.preventDefault();
+      documentForViewer.defaultView?.history.back();
+    }
+  };
+  documentForViewer.addEventListener("click", onClick);
+  return () => documentForViewer.removeEventListener("click", onClick);
+};
+
+if (typeof document !== "undefined") {
+  attachViewerLayoutScale(document);
+  attachViewerTextLinkActions(document);
+  attachTextShadowEffects(document);
+  attachTextDraggableEffects(document);
+  attachTextAnimationEffects(document);
+  attachStickyEdgeEffects(document);
+}

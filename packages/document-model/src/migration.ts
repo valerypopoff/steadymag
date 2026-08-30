@@ -1,7 +1,11 @@
-import { projectColorLibrarySlotCount, type ProjectColorLibrary, type ProjectDocument } from "./types.js";
-import { DocumentValidationError } from "./resolve.js";
+import { defaultProjectFontLibrary, getFont, normalizeFontLibrary, standardProjectFontLibrary, supportsFontWeight } from "@steadymag/font-catalog";
+import { Value } from "@sinclair/typebox/value";
 
-export const currentProjectSchemaVersion = 5;
+import { ProjectTextStyleLibrarySchema, projectColorLibrarySlotCount, type ProjectColorLibrary, type ProjectDocument, type ProjectTextStyleLibrary } from "./types.js";
+import { DocumentValidationError } from "./resolve.js";
+import { isReservedTextStyleId, isStandardTextStyleId, standardTextStyles } from "./text-styles.js";
+
+export const currentProjectSchemaVersion = 6;
 
 /**
  * Migrates persisted project JSON without mutating the historical value read
@@ -10,7 +14,9 @@ export const currentProjectSchemaVersion = 5;
  * release, so it can be carried forward safely. Versions through v3 gain an
  * empty fixed-slot project palette; v4 palettes are preserved. Schema v5 adds
  * the durable Guides/Grid
- * workspace choices, including the Viewer-facing layout-scale intent.
+ * workspace choices, including the Viewer-facing layout-scale intent. Schema
+ * v6 adds a durable project Text-style library. Historical projects receive
+ * editable copies of the standard starter styles using their active font.
  */
 export const migrateProjectDocument = (source: unknown): ProjectDocument => {
   if (!isRecord(source) || typeof source.schemaVersion !== "number") {
@@ -19,7 +25,7 @@ export const migrateProjectDocument = (source: unknown): ProjectDocument => {
   if (source.schemaVersion === currentProjectSchemaVersion) {
     return structuredClone(source) as ProjectDocument;
   }
-  if ((source.schemaVersion !== 1 && source.schemaVersion !== 2 && source.schemaVersion !== 3 && source.schemaVersion !== 4) || !Array.isArray(source.pages)) {
+  if ((source.schemaVersion < 1 || source.schemaVersion > 5) || !Array.isArray(source.pages)) {
     throw new DocumentValidationError(`Unsupported project document schema version: ${source.schemaVersion}`);
   }
 
@@ -28,7 +34,13 @@ export const migrateProjectDocument = (source: unknown): ProjectDocument => {
     schemaVersion: currentProjectSchemaVersion,
     settings: {
       ...(isRecord(source.settings) ? source.settings : {}),
-      colorLibrary: migrateProjectColorLibrary(source.settings)
+      colorLibrary: migrateProjectColorLibrary(source.settings),
+      fontLibrary: source.schemaVersion === 5 && isRecord(source.settings) && Array.isArray(source.settings.fontLibrary)
+        ? structuredClone(source.settings.fontLibrary)
+        : [...defaultProjectFontLibrary],
+      textStyles: migrateProjectTextStyles(source.settings, source.schemaVersion === 5 && isRecord(source.settings) && Array.isArray(source.settings.fontLibrary)
+        ? source.settings.fontLibrary
+        : defaultProjectFontLibrary)
     },
     pages: source.pages.map((page) => {
       if (!isRecord(page) || !Array.isArray(page.widgets)) return page;
@@ -64,6 +76,42 @@ const migrateProjectColorLibrary = (settings: unknown): ProjectColorLibrary => {
     return emptyProjectColorLibrary();
   }
   return [...colorLibrary] as ProjectColorLibrary;
+};
+
+const migrateProjectTextStyles = (settings: unknown, fontLibrary: unknown): ProjectTextStyleLibrary => {
+  const textStyles = isRecord(settings) ? settings.textStyles : undefined;
+  const fallbackFontId = normalizeFontLibrary(Array.isArray(fontLibrary) ? fontLibrary : undefined)[0] ?? standardProjectFontLibrary[0];
+  // v5 documents do not have this field. A development build may have
+  // persisted one, but it must already be valid under the v6 contract before
+  // it can be retained; otherwise a migration would create an unloadable v6
+  // project instead of giving the author the safe standard starting set.
+  if (!isUsableProjectTextStyleLibrary(textStyles, fontLibrary)) return standardTextStyles(fallbackFontId);
+  return structuredClone(textStyles);
+};
+
+const isUsableProjectTextStyleLibrary = (
+  value: unknown,
+  fontLibrary: unknown
+): value is ProjectTextStyleLibrary => {
+  if (!Array.isArray(value) || value.length === 0 || !Value.Check(ProjectTextStyleLibrarySchema, value)) return false;
+  const adoptedFontIds = normalizeFontLibrary(Array.isArray(fontLibrary) ? fontLibrary : undefined);
+  const ids = new Set<string>();
+  const authoredStandardIds = new Set(value.filter((style) => isStandardTextStyleId(style.id)).map((style) => style.id));
+  const names = new Set(standardTextStyles("roboto")
+    .filter((style) => !authoredStandardIds.has(style.id))
+    .map((style) => style.name.toLocaleLowerCase()));
+  return value.every((style) => {
+    const id = style.id.trim();
+    const name = style.name.trim();
+    const font = getFont(style.fontId);
+    if (id !== style.id || name !== style.name || !font || !supportsFontWeight(font, style.fontWeight)) return false;
+    if (isReservedTextStyleId(id) && !isStandardTextStyleId(id)) return false;
+    if (ids.has(id) || names.has(name.toLocaleLowerCase())) return false;
+    if (adoptedFontIds.length > 0 && !adoptedFontIds.includes(font.id)) return false;
+    ids.add(id);
+    names.add(name.toLocaleLowerCase());
+    return true;
+  });
 };
 
 const defaultGuides = {

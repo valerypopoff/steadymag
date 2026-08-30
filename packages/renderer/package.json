@@ -13,6 +13,10 @@
     "./viewer-page": {
       "types": "./dist/viewer-page.d.ts",
       "import": "./dist/viewer-page.js"
+    },
+    "./text-shadow-effects": {
+      "types": "./dist/text-shadow-effects.d.ts",
+      "import": "./dist/text-shadow-effects.js"
     }
   },
   "scripts": {

@@ -4,27 +4,49 @@ import type {
   ProjectDocument,
   ResolvedPage,
   ResolvedWidget,
+  Canvas,
+  Geometry,
   Widget
 } from "./types.js";
 
-export const resolveWidget = (widget: Widget, layout: LayoutName): ResolvedWidget => {
+/** Applies durable sticky edge distances after layout-specific geometry has
+ * resolved. Keeping this here makes Canvas selection, Preview, and Viewer use
+ * one page-relative top/bottom interpretation. Left/right are also resolved
+ * against the canvas for authoring; Viewer later promotes those widgets to its
+ * screen-edge layer without changing their editable Canvas geometry. */
+export const resolveStickyGeometry = (
+  geometry: Geometry,
+  canvas: Canvas | undefined,
+  sticky: Widget["stickyEdges"]
+): Geometry => {
+  if (!canvas || !sticky) return geometry;
+  return {
+    ...geometry,
+    ...(sticky.left === undefined ? {} : { x: sticky.left }),
+    ...(sticky.right === undefined ? {} : { x: canvas.width - sticky.right - geometry.width }),
+    ...(sticky.top === undefined ? {} : { y: sticky.top }),
+    ...(sticky.bottom === undefined ? {} : { y: canvas.minHeight - sticky.bottom - geometry.height })
+  };
+};
+
+export const resolveWidget = (widget: Widget, layout: LayoutName, canvas?: Canvas): ResolvedWidget => {
   const override = layout === "mobile" ? widget.layoutOverrides.mobile : undefined;
-  const { geometry: baseGeometry, visible: baseVisible, layoutOverrides: _layoutOverrides, ...resolvedWidget } = widget;
-  const geometry = {
-    x: override?.x ?? baseGeometry.x,
-    y: override?.y ?? baseGeometry.y,
-    width: override?.width ?? baseGeometry.width,
-    height: override?.height ?? baseGeometry.height,
-    rotation: override?.rotation ?? baseGeometry.rotation,
-    flipX: override?.flipX ?? baseGeometry.flipX ?? false,
-    flipY: override?.flipY ?? baseGeometry.flipY ?? false,
-    zIndex: override?.zIndex ?? baseGeometry.zIndex,
-    opacity: override?.opacity ?? baseGeometry.opacity
+  const { geometry: authoredGeometry, visible: baseVisible, layoutOverrides: _layoutOverrides, ...resolvedWidget } = widget;
+  const baseGeometry = {
+    x: override?.x ?? authoredGeometry.x,
+    y: override?.y ?? authoredGeometry.y,
+    width: override?.width ?? authoredGeometry.width,
+    height: override?.height ?? authoredGeometry.height,
+    rotation: override?.rotation ?? authoredGeometry.rotation,
+    flipX: override?.flipX ?? authoredGeometry.flipX ?? false,
+    flipY: override?.flipY ?? authoredGeometry.flipY ?? false,
+    zIndex: override?.zIndex ?? authoredGeometry.zIndex,
+    opacity: override?.opacity ?? authoredGeometry.opacity
   };
 
   return {
     ...resolvedWidget,
-    geometry,
+    geometry: resolveStickyGeometry(baseGeometry, canvas, widget.stickyEdges),
     visible: override?.visible ?? baseVisible
   };
 };
@@ -53,7 +75,7 @@ export const resolvePageUnchecked = (
     guides: page.guides,
     layout,
     widgets: page.widgets
-      .map((widget) => resolveWidget(widget, layout))
+      .map((widget) => resolveWidget(widget, layout, canvas))
       .filter((widget) => widget.visible)
       .sort((left, right) => left.geometry.zIndex - right.geometry.zIndex)
   };

@@ -9,7 +9,14 @@ Studio nor the public Viewer requests a third-party font host at runtime.
 | Playfair Display | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
 | Space Grotesk | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
 | IBM Plex Mono | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Roboto | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Open Sans | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Montserrat | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Noto Sans | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Raleway | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Poppins | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
+| Lato | Google Fonts / Fontsource | SIL Open Font License 1.1 | https://scripts.sil.org/OFL |
 
-The catalogue is intentionally small. Adding a family requires recording its
+The catalogue is intentionally reviewed and finite. Adding a family requires recording its
 provider, license, hash, supported weights, and local package asset in
 `src/index.ts`; it must never add a visitor-facing remote font URL.

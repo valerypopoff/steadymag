@@ -1,6 +1,6 @@
 import type { TextColorRange } from "./types.js";
 
-const hexColor = /^#[0-9a-f]{6}$/i;
+const hexColor = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i;
 
 /** Verifies the compact, non-overlapping representation stored in a Text widget. */
 export const assertTextColorRanges = (ranges: readonly TextColorRange[], textLength: number): void => {

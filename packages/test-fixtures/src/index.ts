@@ -1,11 +1,16 @@
 import type { ProjectDocument } from "@steadymag/document-model";
 
 export const createFieldNotesDocument = (seedAssetVersionId = "seed-aurora-v1"): ProjectDocument => ({
-  schemaVersion: 5,
+  schemaVersion: 6,
   id: "project-field-notes",
   name: "Field Notes",
   slug: "field-notes",
-  settings: { language: "en", colorLibrary: Array.from({ length: 22 }, () => null) },
+  settings: {
+    language: "en",
+    colorLibrary: Array.from({ length: 22 }, () => null),
+    fontLibrary: ["playfair-display", "space-grotesk", "ibm-plex-mono"],
+    textStyles: []
+  },
   pages: [
     {
       id: "page-index",

@@ -31,7 +31,7 @@ should have its own focused test if the product adds it.
 
 ## Scenario manifest
 
-This manifest is the coverage-preservation contract for the 16 functional
+This manifest is the coverage-preservation contract for the 18 functional
 browser scenarios. Each row is owned by exactly one seam-specific spec. The
 separate `ui-visuals.spec.ts` is a deterministic visual-regression gate and is
 not a replacement for any functional row.
@@ -39,14 +39,16 @@ not a replacement for any functional row.
 | Scenario | Owning spec | Durable contract protected |
 | --- | --- | --- |
 | workspace screen creates collections and opens new projects | `workspace.spec.ts` | root library creation, collection placement, dock/panel shell |
+| blank projects reuse remembered Google Library fonts | `workspace.spec.ts` | explicit workspace font preference, Roboto fallback, and project creation default |
 | publish remains immutable after later draft edit | `publishing.spec.ts` | draft/revision separation and public immutability |
 | Preview renders without editor chrome | `preview.spec.ts` | authenticated viewer surface and compact Preview controls |
+| Preview waits for a finishing WYSIWYG edit | `preview.spec.ts` | deferred text commit reaches the authoritative draft before Viewer entry |
 | freeform Canvas persists Desktop/Mobile edits | `canvas-geometry.spec.ts` | transform persistence, text sizing, rotation, mobile overrides |
 | page box guide and Viewer scroll limit | `canvas-viewport.spec.ts` | Canvas guide versus Preview/public scroll ownership |
 | Canvas reaches horizontal/lower outside geometry | `canvas-viewport.spec.ts` | editor-only work-area bounds |
 | stale geometry command reloads draft | `draft-conflicts.spec.ts` | expected-version conflict recovery |
 | Canvas copy and clipboard Text creation | `canvas-clipboard.spec.ts` | Cmd/Ctrl copy/paste and text-to-widget conversion |
-| Canvas authors text, shapes, and local typography | `text-and-widgets.spec.ts` | widget creation, WYSIWYG, font delivery, public parity |
+| Canvas authors text, shapes, and project typography | `text-and-widgets.spec.ts` | widget creation, WYSIWYG, selection-preserving inline links/marks/transforms, rail fades, standard/custom Text-style creation, metric typing/scrubbing, columns, static glyph shadows, system-font exclusion, Google-font adoption, same-origin delivery, public parity |
 | Layers reorders visual stack | `layers.spec.ts` | live row reordering and persisted z-index order |
 | uploaded picture stays private until publish | `media.spec.ts` | draft media authorization and published asset manifest |
 | backgrounds, guides, and centered bounds publish | `backgrounds-and-guides.spec.ts` | background modes, scale/guides, public parity |
@@ -63,7 +65,9 @@ and geometry details belong in lower-layer tests.
 
 `ui-visuals.spec.ts` captures the fixed Studio chrome controls that are most
 sensitive to fidelity regressions: docks, tooltips, Pages, Layers, Guides, Text
-controls, the reusable colour picker, and Preview controls. Baselines live beside
+controls, Typography's variable-runner, upper/lower lock, static-weight-dropdown, and project Text-style states, the
+project-font picker, the Google-font library,
+the reusable colour picker, and Preview controls. Baselines live beside
 the spec and use the pinned browser, light theme, CSS-pixel scale, hidden carets,
 and disabled animations. Generate them deliberately with
 `pnpm exec playwright test e2e/ui-visuals.spec.ts --update-snapshots`; then run

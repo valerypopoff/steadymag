@@ -5,7 +5,7 @@ import type { AuthService, SessionIdentity } from "./services/auth-service.js";
 import type { ProjectService } from "./services/project-service.js";
 import { createApp } from "./app.js";
 import { createFieldNotesDocument } from "@steadymag/test-fixtures";
-import { resolvePage, type ProjectCommand } from "@steadymag/document-model";
+import { resolvePage, standardTextStyles, type ProjectCommand, type ProjectTextStyleLibrary } from "@steadymag/document-model";
 import type { AssetService } from "./services/asset-service.js";
 
 const identity: SessionIdentity = {
@@ -15,9 +15,18 @@ const identity: SessionIdentity = {
 };
 
 describe("App command request validation", () => {
-  it("serves the hashed Viewer runtime immutably and links it only for Scale Layout pages", async () => {
+  it("serves the hashed Viewer runtime for Scale Layout and go-back Text links", async () => {
     const document = createFieldNotesDocument();
     document.pages[0]!.guides.scaleLayout = true;
+    const title = document.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    if (!title || title.type !== "text") throw new Error("Fixture title must be Text");
+    const allPagesTitle = document.pages[1]!.widgets.find((widget) => widget.id === "rain-title");
+    if (!allPagesTitle) throw new Error("Fixture second-page title must exist");
+    allPagesTitle.allPages = true;
+    title.content.marks = [
+      { start: 0, end: 5, kind: "link", target: { type: "anchor", pageId: "page-after-rain", widgetId: "rain-title" } },
+      { start: 6, end: 11, kind: "link", target: { type: "go-back" } }
+    ];
     const runtime = {
       fileName: "viewer-runtime-test.js",
       filePath: fileURLToPath(new URL("./app.ts", import.meta.url)),
@@ -44,6 +53,9 @@ describe("App command request validation", () => {
       expect(viewer.statusCode).toBe(200);
       expect(viewer.headers["content-security-policy"]).toContain("script-src 'self'");
       expect(viewer.body).toContain('<script type="module" src="/viewer-runtime/viewer-runtime-test.js"></script>');
+      expect(viewer.body).toContain('href="/p/field-notes/after-rain#rain-title"');
+      expect(viewer.body).toContain('data-sm-text-link-action="go-back"');
+      expect(viewer.body).toContain('data-widget-id="rain-title"');
 
       const asset = await app.inject({ method: "GET", url: "/viewer-runtime/viewer-runtime-test.js" });
       expect(asset.statusCode).toBe(200);
@@ -56,6 +68,9 @@ describe("App command request validation", () => {
       await app.close();
     }
 
+    // Prove go-back, not Scale Layout, is enough to require and load the
+    // runtime. This protects a viewer rendered outside the Scale Layout path.
+    document.pages[0]!.guides.scaleLayout = false;
     const missingRuntimeApp = await createApp({
       auth: {} as AuthService,
       assets: {} as AssetService,
@@ -81,6 +96,14 @@ describe("App command request validation", () => {
 
   it("exposes the authenticated workspace library and collection mutations", async () => {
     const document = createFieldNotesDocument();
+    const title = document.pages[0]!.widgets.find((widget) => widget.id === "home-title");
+    if (!title || title.type !== "text") throw new Error("Fixture title must be Text");
+    title.content.marks = [{
+      start: 0,
+      end: 5,
+      kind: "link",
+      target: { type: "anchor", pageId: "page-after-rain", widgetId: "rain-title" }
+    }];
     const now = new Date("2026-08-23T10:00:00.000Z");
     const collection = {
       id: "collection-1",
@@ -103,6 +126,9 @@ describe("App command request validation", () => {
     };
     let createInput: unknown;
     let moveInput: unknown;
+    let rememberedFontInput: unknown;
+    let globalStylesInput: unknown;
+    let globalStyles: ProjectTextStyleLibrary = [];
     const app = await createApp({
       auth: {
         canBootstrap: async () => false,
@@ -125,6 +151,16 @@ describe("App command request validation", () => {
         moveProjectToCollection: async (input: unknown) => {
           moveInput = input;
           return project;
+        },
+        preview: async () => ({ project, page: resolvePage(document, "index", "mobile"), assets: {} }),
+        rememberWorkspaceFont: async (workspaceId: string, fontId: string) => {
+          rememberedFontInput = { workspaceId, fontId };
+        },
+        getWorkspaceTextStyles: async () => ({ styles: globalStyles, version: 3 }),
+        saveWorkspaceTextStyles: async (input: { styles: ProjectTextStyleLibrary }) => {
+          globalStylesInput = input;
+          globalStyles = input.styles;
+          return { styles: globalStyles, version: 4 };
         }
       } as unknown as ProjectService,
       sessionSecret: "test-session-secret",
@@ -145,6 +181,10 @@ describe("App command request validation", () => {
       expect(projects.json()).toMatchObject({
         projects: [{ id: project.id, collectionId: collection.id, previewPageSlug: document.pages[0]!.slug }]
       });
+
+      const preview = await app.inject({ method: "GET", url: "/api/preview/project-1/index?layout=mobile", headers: { cookie } });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.body).toContain('href="/api/preview/project-1/after-rain?layout=mobile#rain-title"');
 
       const collections = await app.inject({ method: "GET", url: "/api/collections", headers: { cookie } });
       expect(collections.statusCode).toBe(200);
@@ -175,6 +215,30 @@ describe("App command request validation", () => {
       });
       expect(movedProject.statusCode).toBe(200);
       expect(moveInput).toEqual({ workspaceId: identity.workspaceId, projectId: project.id, collectionId: null });
+
+      const rememberedFont = await app.inject({
+        method: "POST",
+        url: "/api/workspace/font-library",
+        headers: { cookie },
+        payload: { fontId: "open-sans" }
+      });
+      expect(rememberedFont.statusCode).toBe(204);
+      expect(rememberedFontInput).toEqual({ workspaceId: identity.workspaceId, fontId: "open-sans" });
+
+      const emptyGlobalStyles = await app.inject({ method: "GET", url: "/api/workspace/text-styles", headers: { cookie } });
+      expect(emptyGlobalStyles.statusCode).toBe(200);
+      expect(emptyGlobalStyles.json()).toEqual({ styles: [], version: 3 });
+
+      const globalStyle = standardTextStyles("roboto").find((style) => style.id === "standard:h1")!;
+      const savedGlobalStyles = await app.inject({
+        method: "PUT",
+        url: "/api/workspace/text-styles",
+        headers: { cookie },
+        payload: { expectedVersion: 3, styles: [globalStyle] }
+      });
+      expect(savedGlobalStyles.statusCode).toBe(200);
+      expect(savedGlobalStyles.json()).toEqual({ styles: [globalStyle], version: 4 });
+      expect(globalStylesInput).toEqual({ workspaceId: identity.workspaceId, expectedVersion: 3, styles: [globalStyle] });
     } finally {
       await app.close();
     }
@@ -334,19 +398,16 @@ describe("App command request validation", () => {
         { kind: "set-widget-locked", widgetId: "home-title", locked: true }
       ]);
 
-      const snapshot = structuredClone(document);
-      snapshot.pages[0]!.widgets = snapshot.pages[0]!.widgets.filter((widget) => widget.id !== "home-note");
-      const restoreResponse = await app.inject({
+      const retiredRestoreResponse = await app.inject({
         method: "POST",
         url: "/api/projects/project-1/commands",
         headers: { cookie: login.headers["set-cookie"]! },
         payload: {
           expectedVersion: 3,
-          commands: [{ kind: "restore-document", document: snapshot }]
+          commands: [{ kind: "restore-document", document }]
         }
       });
-      expect(restoreResponse.statusCode).toBe(200);
-      expect(receivedCommands).toMatchObject([{ kind: "restore-document", document: { id: snapshot.id, pages: snapshot.pages } }]);
+      expect(retiredRestoreResponse.statusCode).toBe(400);
 
       const emptyTextStyleResponse = await app.inject({
         method: "POST",

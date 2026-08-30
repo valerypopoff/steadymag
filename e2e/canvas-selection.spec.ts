@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures.js";
-import { addWidget, canvasWidgetGeometry, drag, signIn } from "./support/studio.js";
+import { addWidget, canvasWidgetGeometry, drag, savedDraftVersion, signIn, waitForNextSavedDraftVersion } from "./support/studio.js";
 
 test("Canvas marquee, constrained movement, duplicate drag, and both deletion keys operate on a batch", async ({ page, project }) => {
   await signIn(page, project);
@@ -21,9 +21,10 @@ test("Canvas marquee, constrained movement, duplicate drag, and both deletion ke
   if (await snap.getAttribute("aria-pressed") === "true") await snap.click();
   // A narrowed page box guarantees workspace on either side of the page, so
   // this test can prove a marquee may start outside the page itself.
+  const draftBeforeNarrowingPage = await savedDraftVersion(page);
   await guides.getByLabel("Width centered").fill("640");
   await guides.getByLabel("Width centered").blur();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await waitForNextSavedDraftVersion(page, draftBeforeNarrowingPage);
   await guidesButton.click();
 
   const beforeIds = new Set(await page.locator("[data-canvas-widget-id]").evaluateAll((elements) =>
@@ -132,17 +133,47 @@ test("Canvas marquee, constrained movement, duplicate drag, and both deletion ke
 
   const shapeProperties = page.getByLabel("Widget properties");
   await expect(shapeProperties).toBeVisible();
-  await shapeProperties.locator('input[type="color"]').evaluate((element) => {
-    const input = element as HTMLInputElement;
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setValue?.call(input, "#123456");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  const shapeFill = shapeProperties.getByLabel("Shape fill color value");
+  const colorBeforeShapePreview = await Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).backgroundColor
+  )));
+  const draftBeforeShapePreview = await page.locator(".draft-state").textContent();
+  // Shape fills use the same live hex preview/cancel behavior as backgrounds
+  // and Text. Cancelling must restore every selected Shape without creating a
+  // history entry.
+  await shapeFill.fill("654321");
+  await expect.poll(async () => Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).backgroundColor
+  )))).toEqual(["rgb(101, 67, 33)", "rgb(101, 67, 33)"]);
+  await shapeFill.press("Escape");
+  await expect(page.locator(".draft-state")).toHaveText(draftBeforeShapePreview!);
+  await expect.poll(async () => Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
+    (element) => getComputedStyle(element).backgroundColor
+  )))).toEqual(colorBeforeShapePreview);
+
+  await shapeFill.fill("123456");
+  await shapeFill.press("Enter");
   await expect(page.getByRole("status")).toContainText("Draft saved as version");
   await expect.poll(async () => Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate(
     (element) => getComputedStyle(element).backgroundColor
   )))).toEqual(["rgb(18, 52, 86)", "rgb(18, 52, 86)"]);
+
+  // Transparency is part of the same color value rather than widget geometry.
+  // The draggable handle previews every selected Shape before one batch write
+  // persists the final RGBA fill.
+  const shapeTransparencyRail = shapeProperties.getByRole("button", { name: "Set Shape fill transparency" });
+  const shapeTransparencyBounds = await shapeTransparencyRail.boundingBox();
+  expect(shapeTransparencyBounds).not.toBeNull();
+  await page.mouse.move(shapeTransparencyBounds!.x + shapeTransparencyBounds!.width * 0.95, shapeTransparencyBounds!.y + shapeTransparencyBounds!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(shapeTransparencyBounds!.x + shapeTransparencyBounds!.width / 2, shapeTransparencyBounds!.y + shapeTransparencyBounds!.height / 2, { steps: 5 });
+  await expect.poll(async () => (await Promise.all(sourceIds.map((id) => page.locator(`[data-widget-id="${id}"]`).evaluate((element) => {
+    const channels = getComputedStyle(element).backgroundColor.match(/[\d.]+/g);
+    return channels?.[3] === undefined ? 1 : Number(channels[3]);
+  })))).every((opacity) => Math.abs(opacity - 0.5) < 0.01)).toBe(true);
+  await page.mouse.up();
+  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(shapeProperties.getByRole("textbox", { name: "Shape fill transparency" })).toHaveValue("50");
 
   const movedFirstBounds = await sourceWidgets[0]!.boundingBox();
   if (!movedFirstBounds) throw new Error("Moved widget is missing.");

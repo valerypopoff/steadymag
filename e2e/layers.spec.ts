@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures.js";
-import { addWidget, canvasWidgetIds, drag, dragLayerRow, signIn } from "./support/studio.js";
+import { addWidget, canvasWidgetIds, drag, dragLayerRow, savedDraftVersion, signIn, waitForNextSavedDraftVersion } from "./support/studio.js";
 
 test("Layers displays authored text and persists a drag-reordered visual stack", async ({ page, project }) => {
   const layerText = `Layer label ${Date.now()} ${"with a deliberately long authored label ".repeat(8)}`;
@@ -14,8 +14,9 @@ test("Layers displays authored text and persists a drag-reordered visual stack",
   await page.locator(`.canvas-widget-hit-target[data-canvas-widget-id="${firstId}"]`).dblclick();
   const editor = page.locator('.sm-text[data-text-editing="true"]');
   await editor.fill(layerText);
+  const draftBeforeTextCommit = await savedDraftVersion(page);
   await editor.press("Tab");
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await waitForNextSavedDraftVersion(page, draftBeforeTextCommit);
 
   const idsBeforeSecondText = await canvasWidgetIds(page);
   await addWidget(page, "Text");

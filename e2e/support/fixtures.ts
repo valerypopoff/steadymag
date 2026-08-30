@@ -13,8 +13,31 @@ interface ProjectListEntry extends E2eProject {}
 interface DraftResponse {
   project: {
     draftVersion: number;
-    draftDocument: { id: string };
+    draftDocument: ScenarioDocument;
   };
+}
+
+/**
+ * This is intentionally structural rather than a document-model import: the
+ * browser fixture serializes it straight through the public command endpoint.
+ * It mirrors the subset of the current v6 seed document that canonical commands can
+ * author, so scenario setup exercises the same public write path as Studio.
+ */
+interface ScenarioDocument {
+  id: string;
+  settings: { colorLibrary: unknown; fontLibrary?: string[]; textStyles: unknown };
+  pages: ScenarioPage[];
+}
+
+interface ScenarioPage {
+  id: string;
+  title: string;
+  slug: string;
+  canvas: { width: number; minHeight: number };
+  mobileCanvasOverride?: { width?: number; minHeight?: number };
+  background: unknown;
+  guides: unknown;
+  widgets: unknown[];
 }
 
 export const viewerBaseUrl = process.env.STEADYMAG_E2E_VIEWER_BASE_URL ?? "http://viewer.localhost:8081";
@@ -78,17 +101,37 @@ const createScenarioProject = async (
     const targetDraftResponse = await fetch(`/api/projects/${created.project.id}/draft`);
     if (!targetDraftResponse.ok) return { error: `Could not load the scenario draft (${targetDraftResponse.status}).` };
     const targetDraft = await targetDraftResponse.json() as DraftResponse;
-    const scenarioDocument = structuredClone(sourceDraft.project.draftDocument);
-    scenarioDocument.id = targetDraft.project.draftDocument.id;
-    const restore = await fetch(`/api/projects/${created.project.id}/commands`, {
+    // Rehydrate the immutable seed through the canonical command API. Move the
+    // generated blank page out of the seed's slug namespace, create every seed
+    // page with its authored stable ID, then delete the placeholder. Keeping
+    // this builder inside `evaluate` is intentional: it runs against the
+    // authenticated BrowserContext request path.
+    const scenarioSeedCommands = (source: ScenarioDocument, target: ScenarioDocument): unknown[] => {
+      const sourceFirstPage = source.pages[0];
+      const targetFirstPage = target.pages[0];
+      if (!sourceFirstPage || !targetFirstPage) return [];
+      const placeholderSlug = `scenario-placeholder-${targetFirstPage.id.replace(/[^a-z0-9-]/gi, "").toLowerCase()}`;
+
+      const commands: unknown[] = [
+        { kind: "set-page-details", pageId: targetFirstPage.id, title: "Scenario placeholder", slug: placeholderSlug },
+        { kind: "set-project-color-library", colorLibrary: structuredClone(source.settings.colorLibrary) },
+        ...(source.settings.fontLibrary ? [{ kind: "set-project-font-library" as const, fontLibrary: structuredClone(source.settings.fontLibrary) }] : []),
+        { kind: "set-project-text-styles" as const, textStyles: structuredClone(source.settings.textStyles) },
+        ...source.pages.map((page) => ({ kind: "create-page", page: structuredClone(page) })),
+        { kind: "delete-page", pageId: targetFirstPage.id }
+      ];
+      return commands;
+    };
+    const commands = scenarioSeedCommands(sourceDraft.project.draftDocument, targetDraft.project.draftDocument);
+    const seed = await fetch(`/api/projects/${created.project.id}/commands`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         expectedVersion: targetDraft.project.draftVersion,
-        commands: [{ kind: "restore-document", document: scenarioDocument }]
+        commands
       })
     });
-    if (!restore.ok) return { error: `Could not seed the scenario draft (${restore.status}): ${await restore.text()}` };
+    if (!seed.ok) return { error: `Could not seed the scenario draft (${seed.status}): ${await seed.text()}` };
 
     const refreshedList = await fetch("/api/projects");
     if (!refreshedList.ok) return { error: `Could not refresh projects (${refreshedList.status}).` };

@@ -64,6 +64,21 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   await expect(hexColor).toHaveValue("227A8C");
   expect(canvasColorBeforeHex).not.toBe("rgb(34, 122, 140)");
   await expect(backgroundPanel.locator('input[type="color"]')).toHaveCount(0);
+  // The visible value is a real numeric field. It previews the page’s RGBA
+  // color as typed and canonicalizes the 0–100 percentage on commit.
+  const pageTransparency = backgroundPanel.getByRole("textbox", { name: "Page transparency", exact: true });
+  const draftBeforePageColorTransparency = await page.locator(".draft-state").textContent();
+  await pageTransparency.fill("50");
+  await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => {
+    const channels = getComputedStyle(element).backgroundColor.match(/[\d.]+/g);
+    return channels?.[3] === undefined ? 1 : Number(channels[3]);
+  })).toBeCloseTo(0.5, 2);
+  await pageTransparency.blur();
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforePageColorTransparency!);
+  await expect(pageTransparency).toHaveValue("50");
+  await pageTransparency.fill("100");
+  await pageTransparency.press("Enter");
+  await expect.poll(() => page.locator(".canvas-editor-background").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(34, 122, 140)");
   const hueMarker = await backgroundPanel.getByRole("button", { name: "Choose page hue" }).evaluate((element) => {
     const picker = getComputedStyle(element.parentElement!);
     return picker.getPropertyValue("--background-color-hue-x").trim();
@@ -140,8 +155,12 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
     const bounds = await heightHandle.boundingBox();
     return bounds ? bounds.y + bounds.height / 2 : Number.NaN;
   }).toBeCloseTo(targetHandleCenterY, 1);
+  const draftBeforeHeightDrag = await page.locator(".draft-state").textContent();
   await page.mouse.up();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  // Canvas layout commits intentionally stay quiet so a late gesture no-op
+  // cannot overwrite a more useful contextual-control notice. The version is
+  // the authoritative observable that this height change persisted.
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeHeightDrag!);
   // The page may still be transitioning out of centred positioning as it
   // grows, so the stage's physical height is not the direct-drag contract.
   // The assertion above deliberately checks that the handle itself follows
@@ -220,26 +239,30 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
   });
   expect(edgeDragResult.height).toBeGreaterThan(tallHeightBeforeEdgeDrag);
   expect(edgeDragResult.scrollTop).toBeGreaterThan(0);
+  const draftBeforeEdgeHeightDrag = await page.locator(".draft-state").textContent();
   await page.mouse.up();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeEdgeHeightDrag!);
 
   await page.getByRole("button", { name: "Guides" }).click();
   const guides = page.locator('aside[aria-label="Guides"]');
   await expect(guides.getByRole("tab", { name: "Guides" })).toHaveAttribute("aria-selected", "true");
   await expect(guides.getByRole("tab", { name: "Grid" })).toHaveAttribute("aria-selected", "false");
   await expect(guides.getByLabel("Limit scale at")).toBeDisabled();
+  const draftBeforeGuideWidth = await page.locator(".draft-state").textContent();
   await guides.getByLabel("Width centered").fill("1200");
   await guides.getByLabel("Width centered").blur();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeGuideWidth!);
   const verticalGuides = guides.getByRole("button", { name: /Vertical/ });
   if (await verticalGuides.getAttribute("aria-pressed") !== "true") {
+    const draftBeforeVerticalGuides = await page.locator(".draft-state").textContent();
     await verticalGuides.click();
-    await expect(page.getByRole("status")).toContainText("Draft saved as version");
+    await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeVerticalGuides!);
   }
   const horizontalGuides = guides.getByRole("button", { name: /Horizontal/ });
   if (await horizontalGuides.getAttribute("aria-pressed") !== "true") {
+    const draftBeforeHorizontalGuides = await page.locator(".draft-state").textContent();
     await horizontalGuides.click();
-    await expect(page.getByRole("status")).toContainText("Draft saved as version");
+    await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeHorizontalGuides!);
   }
   await expect(page.locator(".canvas-vertical-guides span")).toHaveCount(6);
   await expect(page.locator(".canvas-horizontal-guides")).toBeVisible();
@@ -260,8 +283,9 @@ test("page backgrounds, centered layout bounds, and guide overlays persist throu
 
   const scaleLayout = guides.getByLabel("Scale layout");
   await expect(scaleLayout).toBeEnabled();
+  const draftBeforeScaleLayout = await page.locator(".draft-state").textContent();
   await scaleLayout.click();
-  await expect(page.getByRole("status")).toContainText("Draft saved as version");
+  await expect(page.locator(".draft-state")).not.toHaveText(draftBeforeScaleLayout!);
   await expect(scaleLayout).toBeChecked();
   const scaledCanvasMetrics = await stage.evaluate((element) => {
     const shell = element.closest(".canvas-editor-shell") as HTMLElement;

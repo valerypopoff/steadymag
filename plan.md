@@ -1684,9 +1684,12 @@ only when loading/performance measurements justify that operational cost.
 
 **Measured baseline (2026-08-27):** a clean 100-project workspace has 100 card
 iframe elements, makes 48 preview-frame requests in the settled initial window
-and 100 after a complete scroll traversal, and reached its loaded library status in 242 ms on
-the documented local Playwright profile. This is diagnostic evidence, not an
-agreed budget or an automatic reason to introduce thumbnail generation; see
+and 100 after a complete scroll traversal, and reached its loaded library status in 233 ms on
+the documented local Playwright profile. The current iframe delivery is guarded
+by the checked-in 100-project request, transfer, heap, long-task, status-ready,
+and traversal budget; a profile writes its trace/report before failing a
+regression. It remains evidence against premature thumbnail generation, not a
+reason to build a duplicate render pipeline; see
 [`developer-docs/performance-baseline.md`](developer-docs/performance-baseline.md).
 
 **Regression infrastructure (2026-08-27):** the 16 functional browser scenarios
@@ -1702,7 +1705,15 @@ Layers, and Widgets panels mirror the reference interaction model; bottom-right
 controls expose vertical Guides and Project settings, while selecting a widget
 opens its Inspector and the independent eye control opens Preview. These panels
 are projections over the existing typed project document rather than a second
-editor model:
+editor model.
+
+**Editor ownership contract (hardened 2026-08-27):** one reducer owns mutually
+exclusive editor/Preview chrome and typed asset-tray intent; one Canvas
+interaction reducer owns transform, marquee, page-height, and text-edit
+sessions. Pages, Layers, media requests, ordering, and widget construction have
+focused controllers/factories. The `StudioApp` composition root connects those
+features to the single versioned `DraftSession` writer instead of keeping
+parallel flags, gesture refs, request generations, or per-panel writers.
 
 **Dock/panel spatial contract (hardened 2026-08-24):** the four-tab left dock
 and two-tab right dock use one shared 224px control-panel width. Every floating
@@ -2011,6 +2022,43 @@ save. It then continues through centered-width editing, both guide overlays,
 slideshow/video selection, publishing, and public media authorization. The
 exact `steadymag-e2e-live-background` containers, network, and PostgreSQL/
 SeaweedFS volumes used for that proof were removed afterward.
+
+### 6.7 Implementation increment — typography workflow and project font adoption
+
+**Implementation status (2026-08-29): complete for the bounded self-hosted
+catalogue.** The Readymag-style Text rail now performs an observable fade-out,
+swaps root/Edit actions only after the exit completes, and fades the submenu in.
+The typography panel presents editable and scrub-able font size, pixel line
+height, and tracking. A chain toggle preserves the current size/line-height
+ratio in either edit direction; when unlinked, each control preserves the other
+pixel metric while translating back to the canonical line-height multiplier.
+
+The font-family action opens a dedicated, scrollable desktop-font panel.
+Chromium's `queryLocalFonts()` capability is requested only from that explicit
+designer action and only family/style metadata is retained. Desktop-only faces
+are shown but cannot be authored, because a local desktop licence and the
+visitor's available fonts are not publish-safe assumptions. Browsers without
+the capability receive the same project-font panel without the local inventory.
+The footer opens a portal-based Google-font library with search, category,
+variable, and language filters; custom upload remains disabled under the P0
+licensing boundary.
+
+The reviewed instance catalogue is expanded from the starter three to ten
+Google/OFL families through locked Fontsource packages. Each face remains
+same-origin, hash-verified at App startup, licensed in the repository, and
+emitted by the shared renderer only when used. Project adoption persists as an
+ordered optional `settings.fontLibrary`; absent schema-v5 data resolves to the
+original starter list. `set-project-font-library` and its scoped inverse join
+font adoption plus selected-Text style changes into one command-history entry.
+No Viewer request reaches Google Fonts.
+
+**Evidence contract:** unit tests cover local metadata enumeration, linked and
+unlinked metric conversion, unknown/duplicate library rejection, and exact
+inverse-command round trips. Browser coverage observes both rail transition
+phases, direct typography input, desktop-only rejection, adoption from the
+Google-font modal, same-origin Canvas rendering, and existing WYSIWYG/Preview/
+published parity. Runtime package hashes continue to be checked whenever the
+App boots.
 
 ## 7. Deliberate early exclusions
 

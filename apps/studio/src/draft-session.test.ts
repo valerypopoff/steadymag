@@ -11,11 +11,16 @@ interface TestProject extends DraftSessionProject {
 type Payload = DraftPayload<TestProject, Record<string, never>>;
 
 const createDocument = (): ProjectDocument => ({
-  schemaVersion: 5,
+  schemaVersion: 6,
   id: "project-a-document",
   name: "Test project",
   slug: "test-project",
-  settings: { language: "en", colorLibrary: Array.from({ length: 22 }, () => null) },
+  settings: {
+    language: "en",
+    colorLibrary: Array.from({ length: 22 }, () => null),
+    fontLibrary: ["playfair-display", "space-grotesk", "ibm-plex-mono"],
+    textStyles: []
+  },
   pages: [{
     id: "page-index",
     title: "Index",
@@ -280,6 +285,32 @@ describe("DraftSession", () => {
     await expect(session.save([{ kind: "set-text", pageId: "page-index", widgetId: "home-title", text: "Will fail" }]))
       .resolves.toMatchObject({ kind: "failed", reloaded: true });
     expect(session.snapshot.project?.draftDocument.name).toBe("Reloaded latest");
+    expect(session.snapshot.canUndo).toBe(false);
+    expect(session.snapshot.canRedo).toBe(false);
+  });
+
+  it("refreshes an external draft revision without dropping the mounted project", async () => {
+    const current = createDocument();
+    const refreshed = createDocument();
+    refreshed.name = "Global styles refreshed";
+    let loadCalls = 0;
+    const observedProjects: Array<string | null> = [];
+    const session = new DraftSession<TestProject, Record<string, never>>({
+      emptyAssets: {},
+      transport: {
+        load: async (id) => payload(++loadCalls === 1 ? current : refreshed, loadCalls - 1, id),
+        write: async ({ commands, projectId }) => payload(applyCommands(current, commands), 1, projectId)
+      }
+    });
+
+    await session.load("project-a");
+    await session.save([{ kind: "set-text", pageId: "page-index", widgetId: "home-title", text: "Local history" }]);
+    const unsubscribe = session.subscribe((snapshot) => observedProjects.push(snapshot.project?.id ?? null));
+    await expect(session.refreshExternal("project-a")).resolves.toMatchObject({ kind: "loaded" });
+    unsubscribe();
+
+    expect(observedProjects).not.toContain(null);
+    expect(session.snapshot.project?.draftDocument.name).toBe("Global styles refreshed");
     expect(session.snapshot.canUndo).toBe(false);
     expect(session.snapshot.canRedo).toBe(false);
   });

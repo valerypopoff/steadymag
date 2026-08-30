@@ -1,6 +1,6 @@
 # D2 — Command-based undo and redo
 
-**Status:** implemented; legacy decoder compatibility window remains open.
+**Status:** implemented; legacy snapshot decoder retired.
 
 ## Decision
 
@@ -25,11 +25,10 @@ without reintroducing a whole-document history snapshot. Unit proof covers
 every authored command family plus mixed batches and current Studio session
 traffic never emits `restore-document`.
 
-The App still decodes `restore-document` for the documented compatibility
-release while the current Phase 0 browser fixture uses it to clone the
-immutable bootstrap seed into an isolated project. Before removing legacy
-decoding, replace that fixture step with an explicit current-document seed
-builder (or deliberately extend the compatibility window), then run browser
-history proof and a deployment smoke test. A command that cannot meet the
-round-trip law needs a narrow, documented history operation; generic document
-snapshots may not return as an untested fallback.
+The isolated browser fixture constructs its scenario project with canonical
+page, layout, background, guide, palette, widget, and page-creation commands.
+The App rejects `restore-document`, and the command is absent from the shared
+schema/model. A command that cannot meet the round-trip law needs a narrow,
+documented history operation; generic document snapshots may not return as an
+untested fallback. Recovery from an unsupported older Studio is a compatible
+current Studio/App deployment, not reintroducing a second durable writer.

@@ -1,8 +1,7 @@
-import { Component, lazy, Suspense, type CSSProperties, type DragEvent as ReactDragEvent, type LazyExoticComponent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, lazy, Suspense, type CSSProperties, type LazyExoticComponent, type ReactElement, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type {
   AssetRenderContext,
-  Canvas,
   CanonicalProjectCommand,
   EditableGeometryProperty,
   Geometry,
@@ -14,40 +13,50 @@ import type {
   PictureStylePatch,
   ProjectColorLibrary,
   ProjectDocument,
+  ProjectLinkStyleLibrary,
+  ProjectTextStyleLibrary,
+  ProjectWidgetPresetLibrary,
+  ProjectWidgetPreset,
+  ResolvedPage,
   ShapeWidget,
-  TextColorRange,
   ShapeStylePatch,
   TextWidget,
+  TextLinkDestination,
+  TextMark,
+  TextStyleDefinition,
   TextStylePatch,
+  WidgetAnimation,
+  WidgetStickyEdge,
+  WidgetViewportAnchor,
   Widget
 } from "@steadymag/document-model";
-import { recolorTextRange } from "@steadymag/document-model";
-import { editableGeometryProperties } from "@steadymag/document-model/geometry";
+import { allTextStyles, recolorTextRange, setTextLink, textStylePatch, toggleTextMark } from "@steadymag/document-model";
 import { resolvePageUnchecked, resolveWidget } from "@steadymag/document-model/resolve-page";
-import { fontCatalog, getFont } from "@steadymag/font-catalog";
+import { normalizeFontLibrary } from "@steadymag/font-catalog";
 
-import type { CanvasEditorProps } from "./canvas-editor.js";
-import { textEditorOffsetBefore } from "./editable-text.js";
-import { emptyCanvasSelection, normalizeCanvasSelection, selectionWithoutWidget, type CanvasSelection } from "./canvas-selection.js";
+import { AssetTray, type AssetTrayMode } from "./asset-tray.js";
+import { BackgroundPanel } from "./background-controls.js";
+import type { CanvasEditorProps, TextCommit } from "./canvas-editor.js";
+import { emptyCanvasSelection, normalizeCanvasSelection, type CanvasSelection } from "./canvas-selection.js";
 import { createClientId } from "./client-id.js";
 import { ApiError, api, messageFor } from "./client-api.js";
-import {
-  clampPercentage,
-  colorFromHexInput,
-  colorFromHsv,
-  colorPickerPosition,
-  hexValueForColor,
-  projectColorLibraryLargeSlots,
-  projectColorLibrarySmallSlots
-} from "./color-control-model.js";
+import { DevicesPanel } from "./devices-panel.js";
 import { DraftSession, type DraftSessionSnapshot } from "./draft-session.js";
 import { matchesLetterShortcut } from "./editor-shortcuts.js";
-import { WidgetTypeIcon } from "./studio-icons.js";
 import { LayersPanel } from "./layers-panel.js";
+import { useLayersController } from "./layers-controller.js";
+import { useMediaController } from "./media-controller.js";
+import { GuidesPanel as SharedGuidesPanel } from "./guides-panel.js";
+import { ProjectSettingsPanel } from "./project-settings-panel.js";
 import { SystemScreen } from "./system-screen.js";
 import { PreviewControls } from "./preview-controls.js";
 import { PagesPanel } from "./pages-panel.js";
-import { EditorControlTip, FloatingPanel } from "./studio-primitives.js";
+import { usePagesController } from "./pages-controller.js";
+import { TextContextControls as SharedTextContextControls } from "./text-controls.js";
+import { WidgetPalettePanel } from "./widget-palette-panel.js";
+import { WidgetPropertiesPanel } from "./widget-properties-panel.js";
+import { makeWidget, makeWidgetFromPreset, nextWidgetZIndex, type NewWidgetType } from "./widget-factory.js";
+import { normalizeHexColor } from "./color-control-model.js";
 
 // The workspace library is the initial route. Canvas and its interaction
 // modules load only after a project is opened, keeping navigation responsive.
@@ -72,16 +81,12 @@ class CanvasLoadBoundary extends Component<{ children: ReactNode }, { failed: bo
   }
 }
 import { StudioDock } from "./studio-dock.js";
-import { saveFiniteStyle } from "./style-number.js";
-import { PictureInspector, ShapeInspector } from "./widget-inspectors.js";
+import { assetTrayTargetFor, initialStudioChromeState, reduceStudioChrome } from "./studio-chrome.js";
 import {
   initialPreviewOptions,
   type EditorPanel,
   type PreviewDevice,
-  type PreviewOptions,
-  type PreviewPanel,
-  type SurfaceMode,
-  type TextControl
+  type PreviewOptions
 } from "./studio-types.js";
 
 interface Identity {
@@ -99,43 +104,67 @@ interface StudioProject {
   publishedRevisionId: string | null;
 }
 
-type NewWidgetType = "text" | "rectangle" | "ellipse";
-type StudioOperation = "asset-upload" | "authentication" | "publishing" | "session";
+type StudioOperation = "asset-upload" | "authentication" | "publishing" | "session" | "workspace-styles" | "workspace-link-styles";
 
-interface ImageAsset {
-  kind: "image";
-  assetVersionId: string;
-  width: number;
-  height: number;
-  variants: { width: number; height: number }[];
+interface WorkspaceTextStyleLibrary {
+  styles: ProjectTextStyleLibrary;
+  version: number;
 }
 
-interface VideoAsset {
-  kind: "video";
-  assetVersionId: string;
-  mimeType: "video/mp4";
+interface WorkspaceLinkStyleLibrary {
+  styles: ProjectLinkStyleLibrary;
+  version: number;
 }
 
-interface BackgroundPreview {
-  pageId: string;
-  background: PageBackground;
-}
+type WidgetStylePreview =
+  | {
+    pageId: string;
+    patch: Omit<TextStylePatch, "type">;
+    type: "text";
+    widgetIds: readonly string[];
+  }
+  | {
+    pageId: string;
+    patch: Omit<ShapeStylePatch, "type">;
+    type: "shape";
+    widgetIds: readonly string[];
+  };
 
-interface TextSelectionRange {
-  start: number;
-  end: number;
-}
+/**
+ * Keeps high-frequency visual feedback local to Canvas until one durable
+ * command is accepted. The selection/type fence makes a preview incapable of
+ * leaking onto a different widget family.
+ */
+const withWidgetStylePreview = (page: ResolvedPage, preview: WidgetStylePreview | null): ResolvedPage => {
+  if (!preview || preview.pageId !== page.id) return page;
+  const widgetIds = new Set(preview.widgetIds);
+  if (preview.type === "text") {
+    const { styleId: _styleId, linkStyleId: _linkStyleId, textBoxColor, textShadow, ...stylePatch } = preview.patch;
+    return {
+      ...page,
+      widgets: page.widgets.map((widget) => {
+        if (widget.type !== "text" || !widgetIds.has(widget.id)) return widget;
+        const style: typeof widget.style = { ...widget.style, ...stylePatch };
+        // Command patches use null as an explicit optional-field removal. A
+        // resolved renderer widget must instead omit that property entirely.
+        if (textShadow === null) delete style.textShadow;
+        else if (textShadow !== undefined) style.textShadow = textShadow;
+        if (textBoxColor === null) delete style.textBoxColor;
+        else if (textBoxColor !== undefined) style.textBoxColor = textBoxColor;
+        return { ...widget, style };
+      })
+    };
+  }
 
-interface LayerPointerDrag {
-  clientY: number;
-  grabOffsetY: number;
-  id: string;
-  moved: boolean;
-  offsetY: number;
-  pointerId: number;
-  startY: number;
-}
+  return {
+    ...page,
+    widgets: page.widgets.map((widget) => widget.type === "shape" && widgetIds.has(widget.id)
+      ? { ...widget, style: { ...widget.style, ...preview.patch } }
+      : widget)
+  };
+};
 
+const textCommitKey = (pageId: string, widgetId: string): string => `${pageId}\u0000${widgetId}`;
 
 // Contextual controls belong to the current selection. A pointer-down on any
 // selected widget (or its selection frame) continues the same edit instead of
@@ -161,9 +190,35 @@ const selectedWidgetType = (widgets: readonly Widget[]): Widget["type"] | null =
   return first && widgets.every((widget) => widget.type === first.type) ? first.type : null;
 };
 
+const compatibleTypeForSelection = (
+  selection: CanvasSelection,
+  page: ProjectDocument["pages"][number] | null | undefined
+): Widget["type"] | null => {
+  const selected = selection.widgetIds.flatMap((widgetId) => {
+    const widget = page?.widgets.find((candidate) => candidate.id === widgetId);
+    return widget ? [widget] : [];
+  });
+  return selected.length === selection.widgetIds.length ? selectedWidgetType(selected) : null;
+};
+
 const isTextWidget = (widget: Widget): widget is TextWidget => widget.type === "text";
 const isShapeWidget = (widget: Widget): widget is ShapeWidget => widget.type === "shape";
 const isPictureWidget = (widget: Widget): widget is PictureWidget => widget.type === "picture";
+
+/** Deleting a Link style must not leave a reusable Text preset that can never
+ * be inserted again. Keep the preset's link destination marks and typography,
+ * but fall it back to Default Link Style. */
+const detachLinkStyleReferencesFromPresets = (
+  presets: ProjectWidgetPresetLibrary,
+  removedStyleIds: ReadonlySet<string>
+): ProjectWidgetPresetLibrary => presets.map((preset) => {
+  if (preset.widget.type !== "text" || !preset.widget.style.linkStyleId || !removedStyleIds.has(preset.widget.style.linkStyleId)) {
+    return preset;
+  }
+  const widget = structuredClone(preset.widget);
+  delete widget.style.linkStyleId;
+  return { ...preset, widget };
+});
 
 export const StudioApp = () => {
   const [bootstrapAvailable, setBootstrapAvailable] = useState<boolean | null>(null);
@@ -171,29 +226,25 @@ export const StudioApp = () => {
   const [project, setProject] = useState<StudioProject | null>(null);
   const [routeProjectId, setRouteProjectId] = useState<string | null>(() => projectIdFromPath(window.location.pathname));
   const [assets, setAssets] = useState<AssetRenderContext>({});
-  const [assetLibrary, setAssetLibrary] = useState<ImageAsset[]>([]);
-  const [assetTrayTarget, setAssetTrayTarget] = useState<string | null | undefined>(undefined);
-  const [backgroundAssetMode, setBackgroundAssetMode] = useState<"slideshow" | null>(null);
-  const [videoLibrary, setVideoLibrary] = useState<VideoAsset[]>([]);
+  const [workspaceTextStyles, setWorkspaceTextStyles] = useState<WorkspaceTextStyleLibrary>({ styles: [], version: 0 });
+  const [workspaceLinkStyles, setWorkspaceLinkStyles] = useState<WorkspaceLinkStyleLibrary>({ styles: [], version: 0 });
+  const workspaceTextStyleSaveInFlightRef = useRef(false);
+  const workspaceLinkStyleSaveInFlightRef = useRef(false);
   const [layout, setLayout] = useState<LayoutName>("desktop");
   const [pageId, setPageId] = useState<string | null>(null);
   const [selection, setSelection] = useState<CanvasSelection>(emptyCanvasSelection);
   const widgetId = selection.primaryWidgetId;
   const selectedWidgetIds = selection.widgetIds;
   const [revealWidgetId, setRevealWidgetId] = useState<string | null>(null);
-  const [textControl, setTextControl] = useState<TextControl>(null);
-  const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>("canvas");
-  const [previewPanel, setPreviewPanel] = useState<PreviewPanel>(null);
+  const [chrome, dispatchChrome] = useReducer(reduceStudioChrome, undefined, initialStudioChromeState);
+  const { editorPanel, previewPanel, surfaceMode, textControl } = chrome;
+  const assetTrayTarget = assetTrayTargetFor(chrome);
+  const backgroundAssetMode = chrome.assetTray?.kind === "slideshow" ? "slideshow" : null;
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
   const [previewOptions, setPreviewOptions] = useState<PreviewOptions>(initialPreviewOptions);
-  const [editorPanel, setEditorPanel] = useState<EditorPanel>(null);
-  const [pageDrafts, setPageDrafts] = useState<Record<string, { title: string; slug: string }>>({});
-  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
-  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
-  const [layerDragOrder, setLayerDragOrder] = useState<string[] | null>(null);
-  const [layerPointerDrag, setLayerPointerDrag] = useState<LayerPointerDrag | null>(null);
   const [backgroundPanelTab, setBackgroundPanelTab] = useState<PageBackground["type"] | null>(null);
-  const [backgroundPreview, setBackgroundPreview] = useState<BackgroundPreview | null>(null);
+  const [backgroundPreview, setBackgroundPreview] = useState<{ pageId: string; background: PageBackground } | null>(null);
+  const [widgetStylePreview, setWidgetStylePreview] = useState<WidgetStylePreview | null>(null);
   const [publicViewerOrigin, setPublicViewerOrigin] = useState("http://viewer.localhost");
   const [notice, setNotice] = useState("Checking local instance…");
   const [activeOperations, setActiveOperations] = useState<ReadonlySet<StudioOperation>>(() => new Set());
@@ -202,6 +253,10 @@ export const StudioApp = () => {
   const activeOperationCountsRef = useRef<Partial<Record<StudioOperation, number>>>({});
   const projectRef = useRef<StudioProject | null>(null);
   const pageIdRef = useRef<string | null>(null);
+  const layoutRef = useRef<LayoutName>(layout);
+  const selectionRef = useRef<CanvasSelection>(selection);
+  const pendingCanvasTextCommitsRef = useRef(new Map<string, TextCommit>());
+  const textSelectionCaptureRef = useRef<((widgetId: string) => void) | null>(null);
   const draftSessionRef = useRef<DraftSession<StudioProject, AssetRenderContext> | null>(null);
   if (!draftSessionRef.current) {
     draftSessionRef.current = new DraftSession({
@@ -218,17 +273,21 @@ export const StudioApp = () => {
   const draftSession = draftSessionRef.current;
   const [draftSessionSnapshot, setDraftSessionSnapshot] = useState<DraftSessionSnapshot<StudioProject, AssetRenderContext>>(() => draftSession.snapshot);
   const busy = activeOperations.size > 0 || draftSessionSnapshot.loadingProjectId !== null || draftSessionSnapshot.pendingWrites > 0;
-  const layerDragOrderRef = useRef<string[] | null>(null);
-  const layerListRef = useRef<HTMLDivElement>(null);
-  const layerPointerDragRef = useRef<LayerPointerDrag | null>(null);
-  const suppressLayerSelectRef = useRef<string | null>(null);
-  const clearLayerDrag = (): void => {
-    layerDragOrderRef.current = null;
-    layerPointerDragRef.current = null;
-    suppressLayerSelectRef.current = null;
-    setDraggedLayerId(null);
-    setLayerDragOrder(null);
-    setLayerPointerDrag(null);
+  layoutRef.current = layout;
+  const setCanvasSelectionState = (nextSelection: CanvasSelection): void => {
+    selectionRef.current = nextSelection;
+    setSelection(nextSelection);
+  };
+  // Page changes invalidate a tray target even inside the same project. Widget
+  // IDs are page-scoped, so retaining the old target could apply a selection to
+  // a different page or leave an invisible picker waiting to reappear.
+  const setCurrentPage = (nextPageId: string | null): void => {
+    if (pageIdRef.current !== nextPageId) {
+      dismissAssetTray();
+      pendingCanvasTextCommitsRef.current.clear();
+    }
+    pageIdRef.current = nextPageId;
+    setPageId(nextPageId);
   };
   const page = useMemo(
     () => project?.draftDocument.pages.find((candidate) => candidate.id === pageId) ?? project?.draftDocument.pages[0] ?? null,
@@ -249,38 +308,20 @@ export const StudioApp = () => {
   const selectedTextWidgets = compatibleSelectedWidgetType === "text" ? selectedWidgets.filter(isTextWidget) : [];
   const selectedShapeWidgets = compatibleSelectedWidgetType === "shape" ? selectedWidgets.filter(isShapeWidget) : [];
   const selectedPictureWidgets = compatibleSelectedWidgetType === "picture" ? selectedWidgets.filter(isPictureWidget) : [];
+  const usedTextStyleIds = useMemo(
+    () => project?.draftDocument.pages.flatMap((candidate) => candidate.widgets.flatMap((candidateWidget) =>
+      candidateWidget.type === "text" && candidateWidget.style.styleId ? [candidateWidget.style.styleId] : []
+    )) ?? [],
+    [project]
+  );
   const resolvedPage = useMemo(() => {
     const resolved = project && page ? resolvePageUnchecked(project.draftDocument, page.slug, layout) : null;
-    return resolved && backgroundPreview?.pageId === resolved.id
+    if (!resolved) return null;
+    const withBackgroundPreview = backgroundPreview?.pageId === resolved.id
       ? { ...resolved, background: backgroundPreview.background }
       : resolved;
-  }, [project, page, layout, backgroundPreview]);
-  const layerWidgets = useMemo(() => {
-    const orderedWidgets = page ? orderWidgetsForLayerPanel(page.widgets, layout) : [];
-    if (!layerDragOrder || layerDragOrder.length !== orderedWidgets.length) return orderedWidgets;
-    const widgetsById = new Map(orderedWidgets.map((candidate) => [candidate.id, candidate]));
-    const draggedOrderWidgets = layerDragOrder.flatMap((candidateId) => {
-      const candidate = widgetsById.get(candidateId);
-      return candidate ? [candidate] : [];
-    });
-    return draggedOrderWidgets.length === orderedWidgets.length ? draggedOrderWidgets : orderedWidgets;
-  }, [layerDragOrder, layout, page]);
-  const syncLayerPointerDragPosition = (): void => {
-    const drag = layerPointerDragRef.current;
-    const layerList = layerListRef.current;
-    if (!drag || !layerList) return;
-    const source = layerList.querySelector<HTMLElement>(`[data-layer-id="${drag.id}"]`);
-    if (!source) return;
-    const untransformedTop = source.getBoundingClientRect().top - drag.offsetY;
-    const offsetY = drag.clientY - drag.grabOffsetY - untransformedTop;
-    if (Math.abs(offsetY - drag.offsetY) < .1) return;
-    const nextDrag = { ...drag, offsetY };
-    layerPointerDragRef.current = nextDrag;
-    setLayerPointerDrag(nextDrag);
-  };
-  useLayoutEffect(() => {
-    syncLayerPointerDragPosition();
-  }, [layerDragOrder, layerPointerDrag?.clientY]);
+    return withWidgetStylePreview(withBackgroundPreview, widgetStylePreview);
+  }, [project, page, layout, backgroundPreview, widgetStylePreview]);
   const resolvedWidget = useMemo(
     () => resolvedPage?.widgets.find((candidate) => candidate.id === widgetId) ?? null,
     [resolvedPage, widgetId]
@@ -290,25 +331,22 @@ export const StudioApp = () => {
     // Canvas writes are deliberately serialized rather than applied
     // optimistically. Do not enter a renderer view between a command being
     // requested and its authoritative draft response.
-    if (busy || draftSession.hasPendingWrites) {
+    if (busy || draftSession.hasPendingWrites || pendingCanvasTextCommitsRef.current.size > 0) {
       setNotice("Wait for the current draft change to finish saving.");
       return;
     }
-    setSelection(emptyCanvasSelection());
-    clearLayerDrag();
-    setEditorPanel(null);
-    setAssetTrayTarget(undefined);
-    setBackgroundAssetMode(null);
+    setCanvasSelectionState(emptyCanvasSelection());
+    layersController.reset();
+    dismissAssetTray();
     setBackgroundPanelTab(null);
     setBackgroundPreview(null);
-    setPreviewPanel(null);
+    setWidgetStylePreview(null);
     setPreviewDevice(layout === "mobile" ? "mobile" : "desktop");
-    setSurfaceMode("preview");
+    dispatchChrome({ type: "enter-preview" });
   };
 
   const exitPreview = (): void => {
-    setPreviewPanel(null);
-    setSurfaceMode("canvas");
+    dispatchChrome({ type: "exit-preview" });
   };
 
   // A project route owns every item below. Resetting this set before a load or
@@ -316,25 +354,20 @@ export const StudioApp = () => {
   // mode from being interpreted against another project's draft.
   const resetProjectTransientState = (): void => {
     pageIdRef.current = null;
+    pendingCanvasTextCommitsRef.current.clear();
     setPageId(null);
-    setSelection(emptyCanvasSelection());
+    setCanvasSelectionState(emptyCanvasSelection());
     setRevealWidgetId(null);
-    setPageDrafts({});
-    setDraggedPageId(null);
-    clearLayerDrag();
-    setAssetTrayTarget(undefined);
-    setBackgroundAssetMode(null);
+    pagesController.reset();
+    layersController.reset();
+    mediaController.reset();
     setBackgroundPanelTab(null);
     setBackgroundPreview(null);
-    setAssetLibrary([]);
-    setVideoLibrary([]);
+    setWidgetStylePreview(null);
     setLayout("desktop");
-    setSurfaceMode("canvas");
-    setPreviewPanel(null);
     setPreviewDevice("desktop");
     setPreviewOptions(initialPreviewOptions());
-    setEditorPanel(null);
-    setTextControl(null);
+    dispatchChrome({ type: "reset" });
   };
 
   useEffect(() => {
@@ -348,7 +381,7 @@ export const StudioApp = () => {
   }, []);
 
   useEffect(() => {
-    if (!editorPanel && !previewPanel) return;
+    if (!editorPanel && !previewPanel && assetTrayTarget === undefined && backgroundAssetMode === null) return;
 
     const closePanelOnPointerDown = (event: PointerEvent): void => {
       if (!(event.target instanceof Element)) return;
@@ -356,13 +389,13 @@ export const StudioApp = () => {
         event.target.closest(".editor-floating-panel, .editor-dock, .editor-asset-tray, .preview-controls, .preview-floating-panel") ||
         isSelectedWidgetCanvasInteraction(event.target, selectedWidgetIds)
       ) return;
-      setEditorPanel(null);
-      setPreviewPanel(null);
+      mediaController.dismissAssetTray();
+      dispatchChrome({ type: "dismiss-floating" });
     };
 
     document.addEventListener("pointerdown", closePanelOnPointerDown);
     return () => document.removeEventListener("pointerdown", closePanelOnPointerDown);
-  }, [editorPanel, previewPanel, selectedWidgetIds]);
+  }, [assetTrayTarget, backgroundAssetMode, editorPanel, previewPanel, selectedWidgetIds]);
 
   useEffect(() => draftSession.subscribe((snapshot) => {
     // Keep the ref synchronous for gestures whose completion happens before
@@ -381,17 +414,26 @@ export const StudioApp = () => {
       setNotice("Workspace ready.");
       return;
     }
-    clearLayerDrag();
+    layersController.reset();
     void loadProject(routeProjectId);
   }, [draftSession, identity, routeProjectId]);
 
   useEffect(() => {
     const normalized = normalizeCanvasSelection(selection.widgetIds, page);
-    if (
+    const changed =
       normalized.primaryWidgetId !== selection.primaryWidgetId ||
-      normalized.widgetIds.length !== selection.widgetIds.length
-    ) setSelection(normalized);
-    if (!normalized.primaryWidgetId) setTextControl(null);
+      normalized.widgetIds.length !== selection.widgetIds.length;
+    if (changed) {
+      setCanvasSelectionState(normalized);
+      dispatchChrome({
+        type: "sync-selection",
+        compatibleType: compatibleTypeForSelection(normalized, page),
+        hasPrimary: normalized.primaryWidgetId !== null,
+        primaryChanged: normalized.primaryWidgetId !== selection.primaryWidgetId
+      });
+    } else if (!normalized.primaryWidgetId) {
+      dispatchChrome({ type: "sync-selection", compatibleType: null, hasPrimary: false });
+    }
   }, [page, selection]);
 
   useEffect(() => {
@@ -424,7 +466,8 @@ export const StudioApp = () => {
       const panelForShortcut = panel ? ({ m: "pages", d: "devices", q: "layers", w: "widgets" } as const)[panel] : undefined;
       if (!panelForShortcut) return;
       event.preventDefault();
-      setEditorPanel((current) => current === panelForShortcut ? null : panelForShortcut);
+      mediaController.dismissAssetTray();
+      dispatchChrome({ type: "toggle-editor-panel", panel: panelForShortcut });
     };
 
     window.addEventListener("keydown", toggleDockPanelFromShortcut);
@@ -434,7 +477,31 @@ export const StudioApp = () => {
   useEffect(() => {
     setBackgroundPanelTab(null);
     setBackgroundPreview(null);
+    setWidgetStylePreview(null);
   }, [page?.id]);
+
+  useEffect(() => {
+    setWidgetStylePreview(null);
+  }, [selectedWidgetIds.join("\u0000")]);
+
+  useEffect(() => {
+    // Preview values are UI-local. Closing their owner must not leave an
+    // uncommitted style on Canvas if a browser cancels pointer capture during
+    // the panel transition.
+    if (editorPanel !== "background") setBackgroundPreview(null);
+    if (editorPanel !== "inspector") {
+      setWidgetStylePreview((current) => current?.type === "shape" ? null : current);
+    }
+  }, [editorPanel]);
+
+  useEffect(() => {
+    // These Text panels own a high-frequency local preview. Switching among
+    // them keeps the same selected Text and must not clear a still-captured
+    // gesture before its final durable command is handed to DraftSession.
+    if (textControl !== "typography" && textControl !== "text-columns" && textControl !== "text-shadow") {
+      setWidgetStylePreview((current) => current?.type === "text" ? null : current);
+    }
+  }, [textControl]);
 
   useEffect(() => {
     pageIdRef.current = pageId;
@@ -456,18 +523,34 @@ export const StudioApp = () => {
       .map(([name]) => name as StudioOperation)));
   };
 
+  const refreshWorkspaceTextStyles = async (): Promise<WorkspaceTextStyleLibrary> => {
+    const library = await api<WorkspaceTextStyleLibrary>("/api/workspace/text-styles");
+    setWorkspaceTextStyles(library);
+    return library;
+  };
+
+  const refreshWorkspaceLinkStyles = async (): Promise<WorkspaceLinkStyleLibrary> => {
+    const library = await api<WorkspaceLinkStyleLibrary>("/api/workspace/link-styles");
+    setWorkspaceLinkStyles(library);
+    return library;
+  };
+
   const initialise = async (): Promise<void> => {
     try {
       const status = await api<{ available: boolean }>("/api/bootstrap-available");
       setBootstrapAvailable(status.available);
       if (!status.available) {
         try {
-          const [session, config] = await Promise.all([
+          const [session, config, textStyles, linkStyles] = await Promise.all([
             api<{ identity: Identity }>("/api/session"),
-            api<{ publicViewerOrigin: string }>("/api/config")
+            api<{ publicViewerOrigin: string }>("/api/config"),
+            api<WorkspaceTextStyleLibrary>("/api/workspace/text-styles"),
+            api<WorkspaceLinkStyleLibrary>("/api/workspace/link-styles")
           ]);
           setIdentity(session.identity);
           setPublicViewerOrigin(config.publicViewerOrigin);
+          setWorkspaceTextStyles(textStyles);
+          setWorkspaceLinkStyles(linkStyles);
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 401) {
             throw error;
@@ -488,8 +571,8 @@ export const StudioApp = () => {
     const result = await draftSession.load(projectId);
     if (result.kind === "stale") return;
     if (result.kind === "loaded") {
-      setPageId(result.project.draftDocument.pages[0]?.id ?? null);
-      setSelection(emptyCanvasSelection());
+      setCurrentPage(result.project.draftDocument.pages[0]?.id ?? null);
+      setCanvasSelectionState(emptyCanvasSelection());
       setNotice("Draft loaded. Canvas and Preview share the public renderer.");
       return;
     }
@@ -512,8 +595,14 @@ export const StudioApp = () => {
       });
       setBootstrapAvailable(false);
       setIdentity(result.identity);
-      const config = await api<{ publicViewerOrigin: string }>("/api/config");
+      const [config, textStyles, linkStyles] = await Promise.all([
+        api<{ publicViewerOrigin: string }>("/api/config"),
+        api<WorkspaceTextStyleLibrary>("/api/workspace/text-styles"),
+        api<WorkspaceLinkStyleLibrary>("/api/workspace/link-styles")
+      ]);
       setPublicViewerOrigin(config.publicViewerOrigin);
+      setWorkspaceTextStyles(textStyles);
+      setWorkspaceLinkStyles(linkStyles);
     } catch (error) {
       setNotice(messageFor(error));
     } finally {
@@ -551,14 +640,15 @@ export const StudioApp = () => {
 
   const saveCommands = (
     commands: readonly CanonicalProjectCommand[],
-    options: { recordHistory?: boolean } = {}
+    options: { announce?: boolean; recordHistory?: boolean } = {}
   ): Promise<boolean> => {
     if (commands.length === 0) return Promise.resolve(true);
-    setNotice("Saving typed command…");
+    const announce = options.announce ?? true;
+    if (announce) setNotice("Saving typed command…");
     return draftSession.save(commands, options).then((result) => {
       if (result.kind === "saved") {
         const version = draftSession.snapshot.project?.draftVersion;
-        setNotice(result.changed && version !== undefined ? `Draft saved as version ${version}.` : "No draft change to save.");
+        if (announce) setNotice(result.changed && version !== undefined ? `Draft saved as version ${version}.` : "No draft change to save.");
         return true;
       }
       if (result.kind === "failed") {
@@ -571,7 +661,108 @@ export const StudioApp = () => {
     });
   };
 
-  const save = (command: CanonicalProjectCommand): Promise<boolean> => saveCommands([command]);
+  // Canvas blur/gesture commits may be implementation-detail no-ops after a
+  // contextual Text action has already saved the same document. They must not
+  // replace that action's success feedback with "No draft change to save."
+  const save = (command: CanonicalProjectCommand): Promise<boolean> => saveCommands([command], { announce: false });
+
+  const pagesController = usePagesController({
+    busy,
+    currentPage: page,
+    getCurrentPageId: () => pageIdRef.current,
+    getPages: () => projectRef.current?.draftDocument.pages ?? [],
+    onClearSelection: () => setCanvasSelectionState(emptyCanvasSelection()),
+    onOpenPage: setCurrentPage,
+    onNotice: setNotice,
+    save
+  });
+  const {
+    addPage,
+    beginPageDrag,
+    changePageDraft,
+    deletePage,
+    discardPageDraft,
+    draggedPageId,
+    duplicatePage,
+    finishPageDrop,
+    pageDrafts,
+    savePageDetails
+  } = pagesController;
+
+  const applyCanvasSelection = (
+    nextSelection: CanvasSelection,
+    currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page
+  ): void => {
+    setCanvasSelectionState(nextSelection);
+    dispatchChrome({
+      type: "sync-selection",
+      compatibleType: compatibleTypeForSelection(nextSelection, currentPage),
+      hasPrimary: nextSelection.primaryWidgetId !== null,
+      primaryChanged: nextSelection.primaryWidgetId !== widgetId
+    });
+  };
+
+  const layersController = useLayersController({
+    busy,
+    getCurrentPage: () => projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? null,
+    getLayout: () => layoutRef.current,
+    getSelection: () => selectionRef.current,
+    layout,
+    page,
+    onNotice: setNotice,
+    onSelect: (targetWidgetId) => {
+      const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
+      applyCanvasSelection(normalizeCanvasSelection([targetWidgetId], currentPage), currentPage);
+    },
+    onSelectionChange: applyCanvasSelection,
+    save
+  });
+  const {
+    beginLayerDrag,
+    cancelLayerDrag,
+    continueLayerDrag,
+    draggedLayerId,
+    endLayerDrag,
+    layerListRef,
+    layerPointerDrag,
+    layerWidgets,
+    selectLayer,
+    setLayerLocked,
+    setLayerVisibility
+  } = layersController;
+
+  const mediaController = useMediaController({
+    assetTrayIntent: chrome.assetTray,
+    busy,
+    getCurrentPageId: () => pageIdRef.current,
+    getProjectId: () => projectRef.current?.id ?? null,
+    layout,
+    onBeginUpload: () => beginOperation("asset-upload"),
+    onBackgroundTabChange: setBackgroundPanelTab,
+    onCloseAssetTray: () => dispatchChrome({ type: "close-asset-tray" }),
+    onEndUpload: () => endOperation("asset-upload"),
+    onNotice: setNotice,
+    onOpenAssetTray: (intent) => dispatchChrome({ type: "open-asset-tray", intent }),
+    onPictureCreated: (picture) => {
+      applyCanvasSelection({ widgetIds: [picture.id], primaryWidgetId: picture.id });
+      setRevealWidgetId(picture.id);
+    },
+    page,
+    projectId: project?.id ?? null,
+    resolvedPage,
+    save
+  });
+  const {
+    assetLibrary,
+    dismissAssetTray,
+    loadVideoLibrary,
+    openAssetTray: openAssetTrayIntent,
+    selectImageAsset,
+    uploadBackgroundImage,
+    uploadBackgroundVideo,
+    uploadImage,
+    videoLibrary
+  } = mediaController;
 
   const reloadDraft = async (targetProjectId: string): Promise<boolean> => {
     const result = await draftSession.reload(targetProjectId);
@@ -590,12 +781,10 @@ export const StudioApp = () => {
       ? pageIdRef.current
       : document.pages[0]?.id ?? null;
     const nextPage = document.pages.find((candidate) => candidate.id === nextPageId) ?? null;
-    pageIdRef.current = nextPageId;
-    setPageId(nextPageId);
+    setCurrentPage(nextPageId);
     const nextSelection = normalizeCanvasSelection(selection.widgetIds, nextPage);
-    setSelection(nextSelection);
+    applyCanvasSelection(nextSelection, nextPage);
     setRevealWidgetId((current) => nextPage?.widgets.some((candidate) => candidate.id === current) ? current : null);
-    if (nextSelection.widgetIds.length === 0) setTextControl(null);
     setNotice(direction === "undo" ? "Undid the last draft edit." : "Redid the draft edit.");
     return true;
   };
@@ -636,261 +825,6 @@ export const StudioApp = () => {
     window.addEventListener("keydown", handleUndoRedoShortcut);
     return () => window.removeEventListener("keydown", handleUndoRedoShortcut);
   }, [busy, draftSession, draftSessionSnapshot.canRedo, draftSessionSnapshot.canUndo, identity, project, routeProjectId, selection.widgetIds, surfaceMode]);
-
-  const changePageDraft = (targetPageId: string, patch: Partial<{ title: string; slug: string }>): void => {
-    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
-    if (!source) return;
-    setPageDrafts((current) => ({
-      ...current,
-      [targetPageId]: { title: current[targetPageId]?.title ?? source.title, slug: current[targetPageId]?.slug ?? source.slug, ...patch }
-    }));
-  };
-
-  const discardPageDraft = (targetPageId: string): void => {
-    setPageDrafts((current) => {
-      if (!(targetPageId in current)) return current;
-      const next = { ...current };
-      delete next[targetPageId];
-      return next;
-    });
-  };
-
-  const savePageDetails = async (targetPageId: string): Promise<void> => {
-    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
-    const draft = pageDrafts[targetPageId];
-    if (!source || !draft) return;
-    const title = draft.title.trim();
-    const slug = draft.slug.trim().replace(/^\/+/, "");
-    if (!title) {
-      setNotice("A page title is required.");
-      return;
-    }
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
-      setNotice("Custom URL uses lowercase letters, numbers, and hyphens.");
-      return;
-    }
-    if (source.title === title && source.slug === slug) {
-      discardPageDraft(targetPageId);
-      return;
-    }
-    if (await save({ kind: "set-page-details", pageId: targetPageId, title, slug })) {
-      discardPageDraft(targetPageId);
-      setNotice("Page title and URL saved.");
-    }
-  };
-
-  const addPage = async (): Promise<void> => {
-    if (!project || !page) return;
-    const pages = project.draftDocument.pages;
-    const title = nextPageTitle(pages.map((candidate) => candidate.title));
-    const slug = nextPageSlug(pages.map((candidate) => candidate.slug));
-    const createdPage = {
-      id: createClientId(),
-      title,
-      slug,
-      metadata: { title, description: "" },
-      canvas: structuredClone(page.canvas),
-      ...(page.mobileCanvasOverride ? { mobileCanvasOverride: structuredClone(page.mobileCanvasOverride) } : {}),
-      background: structuredClone(page.background),
-      guides: structuredClone(page.guides),
-      widgets: []
-    };
-    if (await save({ kind: "create-page", page: createdPage })) {
-      if (pageIdRef.current === page.id) {
-        setPageId(createdPage.id);
-        setSelection(emptyCanvasSelection());
-      }
-      setNotice("Blank page added.");
-    }
-  };
-
-  const duplicatePage = async (sourcePageId: string): Promise<void> => {
-    const source = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === sourcePageId);
-    if (!source) return;
-    const newPageId = createClientId();
-    const newWidgetIds = Object.fromEntries(source.widgets.map((widget) => [widget.id, createClientId()]));
-    if (await save({ kind: "duplicate-page", pageId: sourcePageId, newPageId, newWidgetIds })) {
-      if (pageIdRef.current === sourcePageId) {
-        setPageId(newPageId);
-        setSelection(emptyCanvasSelection());
-      }
-      setNotice("Page duplicated.");
-    }
-  };
-
-  const deletePage = async (targetPageId: string): Promise<void> => {
-    const pages = projectRef.current?.draftDocument.pages ?? [];
-    if (pages.length <= 1) {
-      setNotice("The last page cannot be deleted.");
-      return;
-    }
-    const index = pages.findIndex((candidate) => candidate.id === targetPageId);
-    if (index < 0) return;
-    const replacement = pages[index + 1] ?? pages[index - 1];
-    if (await save({ kind: "delete-page", pageId: targetPageId })) {
-      if (pageIdRef.current === targetPageId) {
-        setPageId(replacement!.id);
-        setSelection(emptyCanvasSelection());
-      }
-      discardPageDraft(targetPageId);
-      setNotice("Page deleted.");
-    }
-  };
-
-  const beginPageDrag = (targetPageId: string, event: ReactDragEvent<HTMLElement>): void => {
-    if (busy) {
-      event.preventDefault();
-      return;
-    }
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", targetPageId);
-    setDraggedPageId(targetPageId);
-  };
-
-  const finishPageDrop = async (targetPageId: string, event: ReactDragEvent<HTMLElement>): Promise<void> => {
-    event.preventDefault();
-    const sourcePageId = draggedPageId ?? event.dataTransfer.getData("text/plain");
-    setDraggedPageId(null);
-    if (!sourcePageId || sourcePageId === targetPageId) return;
-    const currentPages = projectRef.current?.draftDocument.pages;
-    if (!currentPages) return;
-    const pageIds = moveIdRelativeToTarget(currentPages.map((candidate) => candidate.id), sourcePageId, targetPageId, "before");
-    if (pageIds.length !== currentPages.length) return;
-    if (await save({ kind: "reorder-pages", pageIds })) setNotice("Page order saved.");
-  };
-
-  const beginLayerDrag = (targetWidgetId: string, event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (busy || event.button !== 0 || (event.target instanceof Element && event.target.closest(".layer-panel-actions"))) return;
-    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
-    const widgetIds = currentPage ? orderWidgetsForLayerPanel(currentPage.widgets, layout).map((candidate) => candidate.id) : [];
-    if (!widgetIds.includes(targetWidgetId)) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const drag: LayerPointerDrag = {
-      clientY: event.clientY,
-      grabOffsetY: event.clientY - bounds.top,
-      id: targetWidgetId,
-      moved: false,
-      offsetY: 0,
-      pointerId: event.pointerId,
-      startY: event.clientY
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    layerDragOrderRef.current = widgetIds;
-    layerPointerDragRef.current = drag;
-    setLayerDragOrder(widgetIds);
-    setLayerPointerDrag(drag);
-    setDraggedLayerId(targetWidgetId);
-  };
-
-  const previewLayerDrop = (sourceWidgetId: string, clientY: number): void => {
-    const currentOrder = layerDragOrderRef.current;
-    const layerList = layerListRef.current;
-    if (!currentOrder || !layerList) return;
-    const candidates = [...layerList.querySelectorAll<HTMLElement>(".layer-panel-row")]
-      .flatMap((element) => {
-        const widgetId = element.dataset.layerId;
-        return widgetId && widgetId !== sourceWidgetId ? [{ element, widgetId }] : [];
-      });
-    if (candidates.length === 0) return;
-    const target = candidates.find(({ element }) => {
-      const bounds = element.getBoundingClientRect();
-      return clientY >= bounds.top && clientY <= bounds.bottom;
-    }) ?? (clientY < candidates[0]!.element.getBoundingClientRect().top
-      ? candidates[0]!
-      : clientY > candidates.at(-1)!.element.getBoundingClientRect().bottom
-        ? candidates.at(-1)!
-        : null);
-    if (!target) return;
-
-    const targetBounds = target.element.getBoundingClientRect();
-    const position = clientY < targetBounds.top + targetBounds.height / 2 ? "before" : "after";
-    const nextOrder = moveIdRelativeToTarget(currentOrder, sourceWidgetId, target.widgetId, position);
-    if (sameIdOrder(nextOrder, currentOrder)) return;
-    layerDragOrderRef.current = nextOrder;
-    setLayerDragOrder(nextOrder);
-  };
-
-  const continueLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const drag = layerPointerDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const moved = drag.moved || Math.abs(event.clientY - drag.startY) >= 4;
-    if (!moved) return;
-    event.preventDefault();
-    const nextDrag = { ...drag, clientY: event.clientY, moved };
-    layerPointerDragRef.current = nextDrag;
-    setLayerPointerDrag(nextDrag);
-    previewLayerDrop(drag.id, event.clientY);
-  };
-
-  const persistLayerDrag = async (widgetIds: readonly string[]): Promise<void> => {
-    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
-    const persistedOrder = currentPage ? orderWidgetsForLayerPanel(currentPage.widgets, layout).map((candidate) => candidate.id) : [];
-    if (!currentPage || widgetIds.length !== currentPage.widgets.length || sameIdOrder(widgetIds, persistedOrder)) {
-      setLayerDragOrder(null);
-      return;
-    }
-
-    const saved = await save({ kind: "reorder-widgets", pageId: currentPage.id, layout, widgetIds: [...widgetIds] });
-    setLayerDragOrder(null);
-    if (saved) {
-      setNotice("Layer order saved.");
-    }
-  };
-
-  const endLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const drag = layerPointerDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    const widgetIds = layerDragOrderRef.current ?? layerWidgets.map((candidate) => candidate.id);
-    layerPointerDragRef.current = null;
-    layerDragOrderRef.current = null;
-    setLayerPointerDrag(null);
-    setDraggedLayerId(null);
-    if (!drag.moved) {
-      setLayerDragOrder(null);
-      return;
-    }
-    event.preventDefault();
-    suppressLayerSelectRef.current = drag.id;
-    window.setTimeout(() => {
-      if (suppressLayerSelectRef.current === drag.id) suppressLayerSelectRef.current = null;
-    }, 0);
-    void persistLayerDrag(widgetIds);
-  };
-
-  const cancelLayerDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const drag = layerPointerDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    clearLayerDrag();
-  };
-
-  const selectLayer = (targetWidgetId: string): void => {
-    if (suppressLayerSelectRef.current === targetWidgetId) {
-      suppressLayerSelectRef.current = null;
-      return;
-    }
-    selectWidget(targetWidgetId);
-  };
-
-  const setLayerVisibility = async (targetWidgetId: string, visible: boolean): Promise<void> => {
-    if (!page) return;
-    if (await save({ kind: "set-widget-visibility", pageId: page.id, widgetId: targetWidgetId, layout, visible })) {
-      if (!visible && selectedWidgetIds.includes(targetWidgetId)) {
-        const nextSelection = selectionWithoutWidget(selection, targetWidgetId);
-        setSelection(nextSelection);
-        if (nextSelection.widgetIds.length === 0) setTextControl(null);
-      }
-      setNotice(visible ? "Layer shown." : "Layer hidden.");
-    }
-  };
-
-  const setLayerLocked = async (targetWidgetId: string, locked: boolean): Promise<void> => {
-    if (!page) return;
-    if (await save({ kind: "set-widget-locked", pageId: page.id, widgetId: targetWidgetId, locked })) {
-      setNotice(locked ? "Layer locked." : "Layer unlocked.");
-    }
-  };
 
   const publish = async (): Promise<void> => {
     if (!project || publishInFlightRef.current || draftSession.hasPendingWrites) return;
@@ -1043,6 +977,158 @@ export const StudioApp = () => {
     void save({ kind: "set-project-color-library", colorLibrary });
   };
 
+  const saveProjectTextStyles = async (nextStyles: ProjectTextStyleLibrary): Promise<boolean> => {
+    if (!project || draftSession.hasPendingWrites) return false;
+    const currentStyles = allTextStyles(
+      project.draftDocument.settings.textStyles,
+      normalizeFontLibrary(project.draftDocument.settings.fontLibrary)[0] ?? "roboto"
+    );
+    const nextById = new Map(nextStyles.map((style) => [style.id, style]));
+    const changedIds = new Set(currentStyles
+      .filter((style) => JSON.stringify(style) !== JSON.stringify(nextById.get(style.id)))
+      .map((style) => style.id));
+    for (const style of nextStyles) {
+      if (!currentStyles.some((current) => current.id === style.id)) changedIds.add(style.id);
+    }
+    const commands: CanonicalProjectCommand[] = [{ kind: "set-project-text-styles", textStyles: nextStyles }];
+    for (const targetPage of project.draftDocument.pages) {
+      for (const targetWidget of targetPage.widgets) {
+        if (targetWidget.type !== "text" || !targetWidget.style.styleId || !changedIds.has(targetWidget.style.styleId)) continue;
+        const replacement = nextById.get(targetWidget.style.styleId);
+        if (!replacement) {
+          commands.push({
+            kind: "set-widget-style",
+            pageId: targetPage.id,
+            widgetId: targetWidget.id,
+            patch: { type: "text", styleId: null }
+          });
+          continue;
+        }
+        commands.push({
+          kind: "set-widget-style",
+          pageId: targetPage.id,
+          widgetId: targetWidget.id,
+          patch: { type: "text", ...textStylePatch(replacement) }
+        }, {
+          // A named-style colour is a whole-text choice; clear inline colour
+          // overrides without invoking set-text's legacy mark-clearing
+          // omission semantics.
+          kind: "set-text",
+          pageId: targetPage.id,
+          widgetId: targetWidget.id,
+          text: targetWidget.content.text,
+          colorRanges: [],
+          marks: targetWidget.content.marks ?? []
+        });
+      }
+    }
+    return saveCommands(commands);
+  };
+
+  const saveProjectLinkStyles = async (nextStyles: ProjectLinkStyleLibrary): Promise<boolean> => {
+    if (!project || draftSession.hasPendingWrites) return false;
+    const currentStyles = project.draftDocument.settings.linkStyles ?? [];
+    const nextStyleIds = new Set(nextStyles.map((style) => style.id));
+    const removedIds = new Set(currentStyles
+      .filter((style) => !nextStyleIds.has(style.id))
+      .map((style) => style.id));
+    const commands: CanonicalProjectCommand[] = [{ kind: "set-project-link-styles", linkStyles: nextStyles }];
+    if (removedIds.size > 0) {
+      for (const targetPage of project.draftDocument.pages) {
+        for (const targetWidget of targetPage.widgets) {
+          if (targetWidget.type !== "text" || !targetWidget.style.linkStyleId || !removedIds.has(targetWidget.style.linkStyleId)) continue;
+          commands.push({
+            kind: "set-widget-style",
+            pageId: targetPage.id,
+            widgetId: targetWidget.id,
+            patch: { type: "text", linkStyleId: null }
+          });
+        }
+      }
+    }
+    const presets = project.draftDocument.settings.widgetPresets ?? [];
+    const nextPresets = detachLinkStyleReferencesFromPresets(presets, removedIds);
+    if (JSON.stringify(nextPresets) !== JSON.stringify(presets)) {
+      commands.push({ kind: "set-project-widget-presets", widgetPresets: nextPresets });
+    }
+    return saveCommands(commands);
+  };
+
+  const saveWorkspaceTextStyles = async (styles: ProjectTextStyleLibrary): Promise<boolean> => {
+    if (!project || busy || draftSession.hasPendingWrites || workspaceTextStyleSaveInFlightRef.current) return false;
+    workspaceTextStyleSaveInFlightRef.current = true;
+    beginOperation("workspace-styles");
+    try {
+      const saved = await api<WorkspaceTextStyleLibrary>("/api/workspace/text-styles", {
+        method: "PUT",
+        body: JSON.stringify({ expectedVersion: workspaceTextStyles.version, styles })
+      });
+      setWorkspaceTextStyles(saved);
+      if (saved.version === workspaceTextStyles.version) {
+        setNotice("Global Text styles are already up to date.");
+        return true;
+      }
+      const reload = await draftSession.refreshExternal(project.id);
+      if (reload.kind !== "loaded") {
+        setNotice("Global Text styles were saved, but this project needs to be reopened to refresh.");
+        return false;
+      }
+      setNotice("Global Text styles updated across this workspace.");
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          await refreshWorkspaceTextStyles();
+        } catch {
+          // The actionable conflict message is still more useful than a
+          // secondary refresh failure; the next picker open will retry.
+        }
+      }
+      setNotice(messageFor(error));
+      return false;
+    } finally {
+      workspaceTextStyleSaveInFlightRef.current = false;
+      endOperation("workspace-styles");
+    }
+  };
+
+  const saveWorkspaceLinkStyles = async (styles: ProjectLinkStyleLibrary): Promise<boolean> => {
+    if (!project || busy || draftSession.hasPendingWrites || workspaceLinkStyleSaveInFlightRef.current) return false;
+    workspaceLinkStyleSaveInFlightRef.current = true;
+    beginOperation("workspace-link-styles");
+    try {
+      const saved = await api<WorkspaceLinkStyleLibrary>("/api/workspace/link-styles", {
+        method: "PUT",
+        body: JSON.stringify({ expectedVersion: workspaceLinkStyles.version, styles })
+      });
+      setWorkspaceLinkStyles(saved);
+      if (saved.version === workspaceLinkStyles.version) {
+        setNotice("Global Link styles are already up to date.");
+        return true;
+      }
+      const reload = await draftSession.refreshExternal(project.id);
+      if (reload.kind !== "loaded") {
+        setNotice("Global Link styles were saved, but this project needs to be reopened to refresh.");
+        return false;
+      }
+      setNotice("Global Link styles updated across this workspace.");
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          await refreshWorkspaceLinkStyles();
+        } catch {
+          // The conflict message remains actionable if a refresh also fails.
+        }
+      }
+      setNotice(messageFor(error));
+      return false;
+    } finally {
+      workspaceLinkStyleSaveInFlightRef.current = false;
+      endOperation("workspace-link-styles");
+    }
+  };
+
   const createWidget = async (type: NewWidgetType, pastedText?: string): Promise<string | null> => {
     if (!page || !resolvedPage || !project) return null;
     const widget = makeWidget({
@@ -1051,17 +1137,24 @@ export const StudioApp = () => {
       baseCanvas: page.canvas,
       layoutCanvas: resolvedPage.canvas,
       layout,
-      zIndex: Math.max(0, ...page.widgets.map((candidate) => candidate.geometry.zIndex)) + 1,
-      ordinal: page.widgets.filter((candidate) => candidate.type === (type === "text" ? "text" : "shape")).length
+      zIndex: nextWidgetZIndex(page.widgets, resolvedPage.widgets),
+      ordinal: page.widgets.filter((candidate) => candidate.type === (type === "text" ? "text" : "shape")).length,
+      ...(project.draftDocument.settings.fontLibrary
+        ? { fontLibrary: project.draftDocument.settings.fontLibrary }
+        : {})
     });
     if (type === "text" && pastedText !== undefined && widget.type === "text") {
       widget.content = { ...widget.content, text: pastedText, colorRanges: [] };
     }
     if (await save({ kind: "create-widget", pageId: page.id, widget })) {
-      setSelection({ widgetIds: [widget.id], primaryWidgetId: widget.id });
+      setCanvasSelectionState({ widgetIds: [widget.id], primaryWidgetId: widget.id });
       setRevealWidgetId(widget.id);
-      setEditorPanel(type === "text" ? null : "inspector");
-      setTextControl(null);
+      dispatchChrome({
+        type: "sync-selection",
+        compatibleType: type === "text" ? "text" : "shape",
+        hasPrimary: true,
+        primaryChanged: true
+      });
       setNotice(pastedText === undefined ? `${widget.name} added to the ${layout} layout.` : "Text pasted.");
       return widget.id;
     }
@@ -1071,186 +1164,326 @@ export const StudioApp = () => {
   const pasteTextAsWidget = async ({ pageId: targetPageId, text }: { pageId: string; text: string }): Promise<string | null> =>
     page?.id === targetPageId ? createWidget("text", text) : null;
 
-  const openAssetTray = async (target: string | null): Promise<void> => {
-    if (busy) return;
-    setAssetTrayTarget(target);
-    try {
-      const result = await api<{ assets: ImageAsset[] }>("/api/assets/images");
-      setAssetLibrary(result.assets);
-    } catch (error) {
-      setAssetTrayTarget(undefined);
-      setNotice(messageFor(error));
-    }
-  };
-
-  const openBackgroundAssetTray = async (): Promise<void> => {
-    if (busy) return;
-    setBackgroundAssetMode("slideshow");
-    try {
-      const result = await api<{ assets: ImageAsset[] }>("/api/assets/images");
-      setAssetLibrary(result.assets);
-    } catch (error) {
-      setBackgroundAssetMode(null);
-      setNotice(messageFor(error));
-    }
-  };
-
-  const loadVideoLibrary = async (): Promise<void> => {
-    try {
-      const result = await api<{ assets: VideoAsset[] }>("/api/assets/videos");
-      setVideoLibrary(result.assets);
-    } catch (error) {
-      setNotice(messageFor(error));
-    }
-  };
-
-  const uploadImage = async (file: File | null): Promise<void> => {
-    if (!file || busy) return;
-    beginOperation("asset-upload");
-    setNotice("Uploading and processing image…");
-    try {
-      const form = new FormData();
-      form.set("image", file);
-      const result = await api<{ asset: ImageAsset }>("/api/assets/images", { method: "POST", body: form });
-      setAssetLibrary((current) => [result.asset, ...current.filter((asset) => asset.assetVersionId !== result.asset.assetVersionId)]);
-      setNotice("Image ready. Select it to place it on the canvas.");
-    } catch (error) {
-      setNotice(messageFor(error));
-    } finally {
-      endOperation("asset-upload");
-    }
-  };
-
-  const backgroundForImageAsset = (
-    targetPage: ProjectDocument["pages"][number],
-    mode: "image" | "slideshow",
-    assetVersionId: string
-  ): PageBackground => {
-    if (mode === "image") {
-      const existing = targetPage.background.type === "image" ? targetPage.background : null;
-      return {
-        type: "image",
-        assetVersionId,
-        fit: existing?.fit ?? "cover",
-        focalPoint: existing?.focalPoint ?? { x: 0.5, y: 0.5 },
-        color: pageBackgroundColor(targetPage.background, targetPage.canvas.background),
-        opacity: existing?.opacity ?? 1
-      };
-    }
-    return {
-      type: "slideshow",
-      assetVersionIds: targetPage.background.type === "slideshow"
-        ? [...new Set([...targetPage.background.assetVersionIds, assetVersionId])]
-        : [assetVersionId],
-      fit: "cover",
-      focalPoint: { x: 0.5, y: 0.5 },
-      intervalMs: targetPage.background.type === "slideshow" ? targetPage.background.intervalMs : 5_000
-    };
-  };
-
-  const uploadBackgroundImage = async (file: File | null, mode: "image" | "slideshow"): Promise<void> => {
-    if (!file || busy || !page) return;
-    const targetProjectId = projectRef.current?.id;
-    const targetPage = page;
-    if (!targetProjectId) return;
-    beginOperation("asset-upload");
-    setNotice(mode === "image" ? "Uploading background picture…" : "Uploading slideshow picture…");
-    try {
-      const form = new FormData();
-      form.set("image", file);
-      const result = await api<{ asset: ImageAsset }>("/api/assets/images", { method: "POST", body: form });
-      if (projectRef.current?.id !== targetProjectId) return;
-      setAssetLibrary((current) => [result.asset, ...current.filter((asset) => asset.assetVersionId !== result.asset.assetVersionId)]);
-      const background = backgroundForImageAsset(targetPage, mode, result.asset.assetVersionId);
-      if (await save({ kind: "set-page-background", pageId: targetPage.id, background })) {
-        setBackgroundPanelTab(mode);
-        setNotice(mode === "image" ? "Image background saved." : "Image added to the background slideshow.");
-      }
-    } catch (error) {
-      if (projectRef.current?.id === targetProjectId) setNotice(messageFor(error));
-    } finally {
-      endOperation("asset-upload");
-    }
-  };
-
-  const uploadBackgroundVideo = async (file: File | null): Promise<void> => {
-    if (!file || busy || !page) return;
-    const targetProjectId = projectRef.current?.id;
-    const targetPage = page;
-    if (!targetProjectId) return;
-    beginOperation("asset-upload");
-    setNotice("Uploading MP4 background…");
-    try {
-      const form = new FormData();
-      form.set("video", file);
-      const result = await api<{ asset: VideoAsset }>("/api/assets/videos", { method: "POST", body: form });
-      if (projectRef.current?.id !== targetProjectId) return;
-      setVideoLibrary((current) => [result.asset, ...current.filter((asset) => asset.assetVersionId !== result.asset.assetVersionId)]);
-      const saved = await save({ kind: "set-page-background", pageId: targetPage.id, background: { type: "video", assetVersionId: result.asset.assetVersionId, fit: "cover" } });
-      if (saved) setNotice("Video background saved.");
-      if (saved) setBackgroundPanelTab(null);
-    } catch (error) {
-      if (projectRef.current?.id === targetProjectId) setNotice(messageFor(error));
-    } finally {
-      endOperation("asset-upload");
-    }
-  };
-
-  const selectImageAsset = async (asset: ImageAsset): Promise<void> => {
-    if (!page || !resolvedPage || !project) return;
-    if (backgroundAssetMode) {
-      const background = backgroundForImageAsset(page, backgroundAssetMode, asset.assetVersionId);
-      if (await save({ kind: "set-page-background", pageId: page.id, background })) {
-        setBackgroundAssetMode(null);
-        setBackgroundPanelTab(background.type);
-        setNotice(background.type === "image" ? "Image background saved." : "Image added to the background slideshow.");
-      }
-      return;
-    }
-    if (assetTrayTarget === undefined) return;
-    const target = assetTrayTarget;
-    if (typeof target === "string") {
-      if (await save({ kind: "set-picture-content", pageId: page.id, widgetId: target, assetVersionId: asset.assetVersionId })) {
-        setAssetTrayTarget(undefined);
-        setNotice("Picture source updated.");
-      }
-      return;
-    }
-    const picture = makePictureWidget({
-      asset,
+  const createWidgetFromPreset = async (preset: ProjectWidgetPreset): Promise<string | null> => {
+    if (!page || !resolvedPage) return null;
+    const widget = makeWidgetFromPreset({
+      preset,
       baseCanvas: page.canvas,
       layoutCanvas: resolvedPage.canvas,
       layout,
-      zIndex: Math.max(0, ...page.widgets.map((candidate) => candidate.geometry.zIndex)) + 1,
-      ordinal: page.widgets.filter((candidate) => candidate.type === "picture").length
+      zIndex: nextWidgetZIndex(page.widgets, resolvedPage.widgets),
+      ordinal: page.widgets.filter((candidate) => candidate.type === preset.widget.type).length
     });
-    if (await save({ kind: "create-widget", pageId: page.id, widget: picture })) {
-      setSelection({ widgetIds: [picture.id], primaryWidgetId: picture.id });
-      setRevealWidgetId(picture.id);
-      setEditorPanel("inspector");
-      setAssetTrayTarget(undefined);
-      setNotice(`${picture.name} added to the ${layout} layout.`);
+    if (!await save({ kind: "create-widget", pageId: page.id, widget })) return null;
+    setCanvasSelectionState({ widgetIds: [widget.id], primaryWidgetId: widget.id });
+    setRevealWidgetId(widget.id);
+    dispatchChrome({
+      type: "sync-selection",
+      compatibleType: widget.type,
+      hasPrimary: true,
+      primaryChanged: true
+    });
+    setNotice(`${preset.name} preset added to the ${layout} layout.`);
+    return widget.id;
+  };
+
+  /** Presets are visual snapshots, not a second linked-style mechanism. In
+   * particular, remove a named-style reference so a later style edit/deletion
+   * cannot unexpectedly change or invalidate a saved widget preset. */
+  const saveTextPreset = async (rawName: string): Promise<boolean> => {
+    if (!project || !widget || widget.type !== "text" || selectedTextWidgets.length !== 1) return false;
+    const name = rawName.trim();
+    if (!name) return false;
+    const presets = project.draftDocument.settings.widgetPresets ?? [];
+    if (presets.some((preset) => preset.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      setNotice("A preset with that name already exists.");
+      return false;
     }
+    const presetWidget = structuredClone(widget);
+    delete presetWidget.style.styleId;
+    const saved = await save({
+      kind: "set-project-widget-presets",
+      widgetPresets: [...presets, { id: `preset-${createClientId()}`, name, widget: presetWidget }]
+    });
+    if (!saved) return false;
+    setNotice(`${name} preset saved.`);
+    dispatchChrome({ type: "set-text-control", control: null });
+    return true;
+  };
+
+  const clearWidgetStylePreview = (
+    type: WidgetStylePreview["type"],
+    targetPageId: string,
+    targetWidgetIds: readonly string[]
+  ): void => {
+    setWidgetStylePreview((current) => current?.type === type &&
+      current.pageId === targetPageId &&
+      current.widgetIds.length === targetWidgetIds.length &&
+      current.widgetIds.every((widgetId) => targetWidgetIds.includes(widgetId))
+      ? null
+      : current);
+  };
+
+  const previewTextStyle = (patch: Omit<TextStylePatch, "type"> | null): void => {
+    if (!page || selectedTextWidgets.length === 0 || patch === null) {
+      setWidgetStylePreview(null);
+      return;
+    }
+    setWidgetStylePreview({ type: "text", pageId: page.id, patch, widgetIds: selectedTextWidgets.map((target) => target.id) });
   };
 
   const saveTextStyle = (patch: Omit<TextStylePatch, "type">): void => {
     if (!page || selectedTextWidgets.length === 0) return;
-    void saveCommands(selectedTextWidgets.map((target) => ({
+    const targetPageId = page.id;
+    const targetWidgetIds = selectedTextWidgets.map((target) => target.id);
+    void saveCommands(targetWidgetIds.map((widgetId) => ({
+      kind: "set-widget-style" as const,
+      pageId: targetPageId,
+      widgetId,
+      patch: { type: "text" as const, ...patch }
+    }))).then(() => {
+      clearWidgetStylePreview("text", targetPageId, targetWidgetIds);
+    });
+  };
+
+  const textValueForContentCommand = (targetPageId: string, target: TextWidget): Pick<TextCommit, "text" | "colorRanges" | "marks"> => {
+    const pending = pendingCanvasTextCommitsRef.current.get(textCommitKey(targetPageId, target.id));
+    return pending ?? {
+      text: target.content.text,
+      colorRanges: [...(target.content.colorRanges ?? [])],
+      marks: [...(target.content.marks ?? [])]
+    };
+  };
+
+  /** Reads the document which is authoritative when a pending editable-text
+   * commit has settled, rather than a stale render captured when a popover
+   * button was pressed. */
+  const currentTextWidgetForContentCommand = (targetPageId: string, targetWidgetId: string): TextWidget | null => {
+    const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === targetPageId);
+    const currentWidget = currentPage?.widgets.find((candidate) => candidate.id === targetWidgetId);
+    return currentWidget?.type === "text" ? currentWidget : null;
+  };
+
+  const setTextContentCommand = (
+    targetPageId: string,
+    targetWidgetId: string,
+    value: Pick<TextCommit, "text" | "colorRanges" | "marks">
+  ): CanonicalProjectCommand => ({
+    kind: "set-text",
+    pageId: targetPageId,
+    widgetId: targetWidgetId,
+    text: value.text,
+    ...(value.colorRanges.length > 0 ? { colorRanges: value.colorRanges } : {}),
+    ...(value.marks.length > 0 ? { marks: value.marks } : {})
+  });
+
+  /** Serialises a selection-based Text action behind the contentEditable blur
+   * commit for the same widget. A zero-delay timer is not sufficient here:
+   * the blur save can still be in flight and overwrite a newly created link,
+   * mark, or colour range with its older DOM snapshot. */
+  const saveTextContentCommands = (
+    targetPageId: string,
+    targetWidgetIds: readonly string[],
+    commandsForCurrentDocument: () => readonly CanonicalProjectCommand[],
+    onSaved?: () => void
+  ): void => {
+    const targetProjectId = projectRef.current?.id;
+    const persist = (): void => {
+      if (!targetProjectId || projectRef.current?.id !== targetProjectId || pageIdRef.current !== targetPageId) return;
+      const commands = commandsForCurrentDocument();
+      if (commands.length === 0) return;
+      void saveCommands(commands).then(onSaved);
+    };
+    const persistWhenTextCommitsSettle = (): void => {
+      if (targetWidgetIds.some((widgetId) => pendingCanvasTextCommitsRef.current.has(textCommitKey(targetPageId, widgetId)))) {
+        window.setTimeout(persistWhenTextCommitsSettle, 12);
+        return;
+      }
+      persist();
+    };
+    // The browser may dispatch the contentEditable blur after this control
+    // action. Yield once so it can register its pending commit before the
+    // barrier decides whether a write is safe.
+    window.setTimeout(persistWhenTextCommitsSettle, 0);
+  };
+
+  const saveWholeTextColor = (color: string): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    const targetPageId = page.id;
+    const targetWidgetIds = selectedTextWidgets.map((target) => target.id);
+    // Base colour must win over every inline override. Keep the style update
+    // and range reset in one authored command batch so the visible result and
+    // its undo/redo inverse are never split across two history entries.
+    saveTextContentCommands(targetPageId, targetWidgetIds, () => targetWidgetIds.flatMap((targetWidgetId) => {
+      const target = currentTextWidgetForContentCommand(targetPageId, targetWidgetId);
+      if (!target) return [];
+      const value = textValueForContentCommand(targetPageId, target);
+      return [
+        {
+          kind: "set-widget-style" as const,
+          pageId: targetPageId,
+          widgetId: target.id,
+          patch: { type: "text" as const, color }
+        },
+        setTextContentCommand(targetPageId, target.id, { ...value, colorRanges: [] })
+      ];
+    }), () => {
+      clearWidgetStylePreview("text", targetPageId, targetWidgetIds);
+    });
+  };
+
+  const saveTextColor = (color: string, selection: { start: number; end: number } | null): void => {
+    if (!page || !widget || widget.type !== "text") return;
+    const targetPageId = page.id;
+    const targetWidgetId = widget.id;
+    if (!selection) {
+      saveWholeTextColor(color);
+      return;
+    }
+
+    saveTextContentCommands(targetPageId, [targetWidgetId], () => {
+      const target = currentTextWidgetForContentCommand(targetPageId, targetWidgetId);
+      if (!target) return [];
+      const value = textValueForContentCommand(targetPageId, target);
+      try {
+        if (selection.start === 0 && selection.end === value.text.length) {
+          return [
+            {
+              kind: "set-widget-style" as const,
+              pageId: targetPageId,
+              widgetId: targetWidgetId,
+              patch: { type: "text" as const, color }
+            },
+            setTextContentCommand(targetPageId, targetWidgetId, { ...value, colorRanges: [] })
+          ];
+        }
+        const baseColor = normalizeHexColor(target.style.color) ?? target.style.color.toLowerCase();
+        const colorRanges = recolorTextRange(value.colorRanges, selection, color, value.text.length)
+          .filter((range) => (normalizeHexColor(range.color) ?? range.color.toLowerCase()) !== baseColor);
+        return [setTextContentCommand(targetPageId, targetWidgetId, { ...value, colorRanges })];
+      } catch {
+        // A range action must never widen into a whole-widget action. The user
+        // can reselect after an intervening text change, rather than losing
+        // unrelated inline formatting because offsets no longer match.
+        setNotice("Text changed before its colour could be applied. Select the text again.");
+        return [];
+      }
+    });
+  };
+
+  const applyNamedTextStyle = (style: TextStyleDefinition | null): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    if (style === null) {
+      saveTextStyle({ styleId: null });
+      return;
+    }
+    const targetPageId = page.id;
+    const targetWidgetIds = selectedTextWidgets.map((target) => target.id);
+    const patch = textStylePatch(style);
+    saveTextContentCommands(targetPageId, targetWidgetIds, () => targetWidgetIds.flatMap((targetWidgetId) => {
+      const target = currentTextWidgetForContentCommand(targetPageId, targetWidgetId);
+      if (!target) return [];
+      const value = textValueForContentCommand(targetPageId, target);
+      return [{
+        kind: "set-widget-style" as const,
+        pageId: targetPageId,
+        widgetId: target.id,
+        patch: { type: "text" as const, ...patch }
+      }, setTextContentCommand(targetPageId, target.id, {
+        // Applying a named style is a whole-text colour operation. This uses
+        // the same range-reset contract as choosing a base Text colour.
+        ...value,
+        colorRanges: []
+      })];
+    }), () => {
+      clearWidgetStylePreview("text", targetPageId, targetWidgetIds);
+    });
+  };
+
+  const saveInlineTextMark = (kind: Exclude<TextMark["kind"], "link">, selection: { start: number; end: number } | null): void => {
+    if (!page || !widget || widget.type !== "text" || !selection) return;
+    const targetPageId = page.id;
+    const targetWidgetId = widget.id;
+    saveTextContentCommands(targetPageId, [targetWidgetId], () => {
+      const target = currentTextWidgetForContentCommand(targetPageId, targetWidgetId);
+      if (!target) return [];
+      const value = textValueForContentCommand(targetPageId, target);
+      try {
+        const marks = toggleTextMark(value.marks, selection, kind, value.text.length);
+        return [setTextContentCommand(targetPageId, targetWidgetId, { ...value, marks })];
+      } catch {
+        setNotice("Text changed before formatting could be applied. Select the text again.");
+        return [];
+      }
+    });
+  };
+
+  const saveInlineTextLink = (destination: TextLinkDestination, selection: { start: number; end: number } | null): void => {
+    if (!page || !widget || widget.type !== "text" || !selection) return;
+    const targetPageId = page.id;
+    const targetWidgetId = widget.id;
+    saveTextContentCommands(targetPageId, [targetWidgetId], () => {
+      const target = currentTextWidgetForContentCommand(targetPageId, targetWidgetId);
+      if (!target) return [];
+      const value = textValueForContentCommand(targetPageId, target);
+      try {
+        const marks = setTextLink(value.marks, selection, destination, value.text.length);
+        return [setTextContentCommand(targetPageId, targetWidgetId, { ...value, marks })];
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : "Could not update the text link.");
+        return [];
+      }
+    });
+  };
+
+  const adoptTextFont = async (fontId: string, fontWeight: number): Promise<boolean> => {
+    if (!page || !project || selectedTextWidgets.length === 0) return false;
+    const currentLibrary = normalizeFontLibrary(project.draftDocument.settings.fontLibrary);
+    const commands: CanonicalProjectCommand[] = [];
+    if (!currentLibrary.includes(fontId)) {
+      commands.push({ kind: "set-project-font-library", fontLibrary: [...currentLibrary, fontId] });
+    }
+    commands.push(...selectedTextWidgets.map((target) => ({
       kind: "set-widget-style" as const,
       pageId: page.id,
       widgetId: target.id,
-      patch: { type: "text" as const, ...patch }
+      patch: { type: "text" as const, fontId, fontWeight }
     })));
+    if (!await saveCommands(commands)) return false;
+    try {
+      await api<void>("/api/workspace/font-library", {
+        method: "POST",
+        body: JSON.stringify({ fontId })
+      });
+    } catch (error) {
+      // The active project has already saved the selected face. Retaining it
+      // for future blank projects is a convenience preference, not a reason
+      // to undo a successful text change.
+      setNotice(`Font applied, but could not remember it for new projects: ${messageFor(error)}`);
+    }
+    return true;
+  };
+
+  const previewShapeStyle = (patch: Omit<ShapeStylePatch, "type"> | null): void => {
+    if (!page || selectedShapeWidgets.length === 0 || patch === null) {
+      setWidgetStylePreview(null);
+      return;
+    }
+    setWidgetStylePreview({ type: "shape", pageId: page.id, patch, widgetIds: selectedShapeWidgets.map((target) => target.id) });
   };
 
   const saveShapeStyle = (patch: Omit<ShapeStylePatch, "type">): void => {
     if (!page || selectedShapeWidgets.length === 0) return;
-    void saveCommands(selectedShapeWidgets.map((target) => ({
+    const targetPageId = page.id;
+    const targetWidgetIds = selectedShapeWidgets.map((target) => target.id);
+    void saveCommands(targetWidgetIds.map((widgetId) => ({
       kind: "set-widget-style" as const,
-      pageId: page.id,
-      widgetId: target.id,
+      pageId: targetPageId,
+      widgetId,
       patch: { type: "shape" as const, ...patch }
-    })));
+    }))).then(() => {
+      clearWidgetStylePreview("shape", targetPageId, targetWidgetIds);
+    });
   };
 
   const savePictureStyle = (patch: Omit<PictureStylePatch, "type">): void => {
@@ -1287,6 +1520,128 @@ export const StudioApp = () => {
     })));
   };
 
+  const saveTextObjectAlign = (alignment: "left" | "center" | "right"): void => {
+    if (!page || !resolvedPage || selectedTextWidgets.length === 0) return;
+    const selectedIds = new Set(selectedTextWidgets.map((target) => target.id));
+    const patches = resolvedPage.widgets.flatMap((target) => {
+      if (target.type !== "text" || !selectedIds.has(target.id)) return [];
+      const x = alignment === "left"
+        ? 0
+        : alignment === "center"
+          ? (resolvedPage.canvas.width - target.geometry.width) / 2
+          : resolvedPage.canvas.width - target.geometry.width;
+      return [{ pageId: page.id, layout, widgetId: target.id, patch: { x } }];
+    });
+    if (patches.length === selectedTextWidgets.length) void saveGeometryPatches(patches);
+  };
+
+  const saveTextDraggable = (draggable: boolean): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-draggable" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      draggable
+    })));
+  };
+
+  const saveTextAnimation = (animation: WidgetAnimation | null): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-animation" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      animation
+    })));
+  };
+
+  const saveTextViewportAnchor = (viewportAnchor: WidgetViewportAnchor | null): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-viewport-anchor" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      viewportAnchor
+    })));
+  };
+
+  const saveTextAllPages = (allPages: boolean): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-all-pages" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      allPages
+    })));
+  };
+
+  const saveTextAbovePages = (abovePages: boolean): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-above-pages" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      abovePages
+    })));
+  };
+
+  const saveTextStickyEdge = (edge: WidgetStickyEdge, enabled: boolean): void => {
+    if (!page || !resolvedPage || selectedTextWidgets.length === 0) return;
+    const opposite = edge === "top" ? "bottom" : edge === "bottom" ? "top" : edge === "left" ? "right" : "left";
+    const resolvedById = new Map(resolvedPage.widgets.map((candidate) => [candidate.id, candidate]));
+    const commands = selectedTextWidgets.flatMap((target) => {
+      const resolved = resolvedById.get(target.id);
+      if (!resolved) return [];
+      const next = { ...target.stickyEdges };
+      if (enabled) {
+        delete next[opposite];
+        next[edge] = edge === "top"
+          ? resolved.geometry.y
+          : edge === "bottom"
+            ? resolvedPage.canvas.minHeight - resolved.geometry.y - resolved.geometry.height
+            : edge === "left"
+              ? resolved.geometry.x
+              : resolvedPage.canvas.width - resolved.geometry.x - resolved.geometry.width;
+      } else {
+        delete next[edge];
+      }
+      return [{
+        kind: "set-widget-sticky-edges" as const,
+        pageId: page.id,
+        widgetId: target.id,
+        layout,
+        stickyEdges: Object.keys(next).length > 0 ? next : null
+      }];
+    });
+    if (commands.length === selectedTextWidgets.length) void saveCommands(commands);
+  };
+
+  const saveTextCursor = (assetVersionId: string | null): void => {
+    if (!page || selectedTextWidgets.length === 0) return;
+    void saveCommands(selectedTextWidgets.map((target) => ({
+      kind: "set-widget-cursor" as const,
+      pageId: page.id,
+      widgetId: target.id,
+      cursor: assetVersionId ? { assetVersionId } : null
+    })));
+  };
+
+  const uploadTextCursor = async (file: File | null): Promise<void> => {
+    if (!file || !page || !project || selectedTextWidgets.length === 0) return;
+    const targetProjectId = project.id;
+    const targetPageId = page.id;
+    const targetWidgetIds = selectedTextWidgets.map((target) => target.id);
+    const asset = await uploadImage(file);
+    if (!asset || projectRef.current?.id !== targetProjectId || pageIdRef.current !== targetPageId) return;
+    const saved = await saveCommands(targetWidgetIds.map((widgetId) => ({
+      kind: "set-widget-cursor" as const,
+      pageId: targetPageId,
+      widgetId,
+      cursor: { assetVersionId: asset.assetVersionId }
+    })));
+    if (saved) setNotice("Custom cursor saved.");
+  };
+
   if (bootstrapAvailable === null) {
     return <main className="auth-shell"><p>{notice}</p></main>;
   }
@@ -1319,39 +1674,17 @@ export const StudioApp = () => {
       setNotice("Could not copy the published link.");
     }
   };
-  const togglePanel = (panel: Exclude<EditorPanel, null>): void => setEditorPanel((current) => current === panel ? null : panel);
+  const togglePanel = (panel: Exclude<EditorPanel, null>): void => {
+    dismissAssetTray();
+    dispatchChrome({ type: "toggle-editor-panel", panel });
+  };
   const selectWidgetIds = (candidateIds: readonly string[]): void => {
     // Gesture completion can immediately follow a draft write (for example,
     // Alt-drag creates copies and then selects them). Read the synchronously
     // refreshed project ref rather than the render snapshot, which can still
     // precede React's state update at that exact moment.
     const currentPage = projectRef.current?.draftDocument.pages.find((candidate) => candidate.id === pageIdRef.current) ?? page;
-    const nextSelection = normalizeCanvasSelection(candidateIds, currentPage);
-    const validIds = nextSelection.widgetIds;
-    const selectedWidgetId = nextSelection.primaryWidgetId;
-    setSelection(nextSelection);
-    const selected = validIds.flatMap((candidateId) => {
-      const candidate = currentPage?.widgets.find((widget) => widget.id === candidateId);
-      return candidate ? [candidate] : [];
-    });
-    const type = selected.length === validIds.length ? selectedWidgetType(selected) : null;
-    if (type === "text") {
-      // Layers is a selection-aware utility panel. Keep it open when an
-      // author selects on Canvas so every selected row can stay visible and
-      // highlighted; ordinary Text selection still clears other panels.
-      setEditorPanel((current) => current === "layers" ? current : null);
-      // Canvas movement and resize gestures reselect their target on pointer-down.
-      // Keep the active text popover for the same target: it is a continuation
-      // of that text edit, not an outside click. Selecting another text still
-      // starts a fresh contextual editing session.
-      if (selectedWidgetId !== widgetId) {
-        setTextControl(null);
-      }
-      return;
-    }
-    setTextControl(null);
-    if (type && selectedWidgetId) setEditorPanel((current) => current === "layers" ? current : "inspector");
-    else setEditorPanel((current) => current === "inspector" ? null : current);
+    applyCanvasSelection(normalizeCanvasSelection(candidateIds, currentPage), currentPage);
   };
   const selectWidget = (selectedWidgetId: string | null): void => selectWidgetIds(selectedWidgetId ? [selectedWidgetId] : []);
   const activeBackgroundTab = backgroundPanelTab ?? page.background.type;
@@ -1365,7 +1698,6 @@ export const StudioApp = () => {
   const backgroundImagePreviewUrl = currentBackgroundImage?.kind === "image"
     ? privateAssetUrl(currentBackgroundImage, currentBackgroundImage.variants.at(-1)?.width ?? currentBackgroundImage.width)
     : undefined;
-  const videoBackground = page.background.type === "video" ? page.background : null;
   const backgroundColorStyle = { "--background-color": backgroundColor } as CSSProperties;
 
   return (
@@ -1377,26 +1709,14 @@ export const StudioApp = () => {
 
       <section aria-label="Shared renderer canvas" className="canvas-column editor-canvas-column">
         {surfaceMode === "canvas" && (assetTrayTarget !== undefined || backgroundAssetMode !== null) && (
-          <section aria-label="Image library" className="asset-tray editor-asset-tray">
-            <div>
-              <strong>{backgroundAssetMode === "slideshow" ? "Add slideshow image" : typeof assetTrayTarget === "string" ? "Replace image" : "Add picture"}</strong>
-              <p>JPEG, PNG, or WebP · processed and stored on this instance.</p>
-            </div>
-            <label className="button button-quiet">
-              Upload image
-              <input accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => { void uploadImage(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} type="file" />
-            </label>
-            <button className="button button-quiet" disabled={busy} onClick={() => { setAssetTrayTarget(undefined); setBackgroundAssetMode(null); }} type="button">Close</button>
-            <div className="asset-tray-list">
-              {assetLibrary.length === 0
-                ? <p>No ready images yet.</p>
-                : assetLibrary.map((asset) => (
-                  <button aria-label={`Use image ${asset.width} × ${asset.height}`} disabled={busy} key={asset.assetVersionId} onClick={() => void selectImageAsset(asset)} type="button">
-                    {asset.width} × {asset.height}
-                  </button>
-                ))}
-            </div>
-          </section>
+          <AssetTray
+            assets={assetLibrary}
+            busy={busy}
+            mode={(backgroundAssetMode === "slideshow" ? "slideshow" : typeof assetTrayTarget === "string" ? "replace-picture" : "add-picture") satisfies AssetTrayMode}
+            onClose={dismissAssetTray}
+            onSelect={(asset) => void selectImageAsset(asset)}
+            onUpload={(file) => void uploadImage(file)}
+          />
         )}
 
         <section className="editor-canvas-surface">
@@ -1407,6 +1727,7 @@ export const StudioApp = () => {
                   assetUrlFor={privateAssetUrl}
                   assets={assets}
                   disabled={busy}
+                  {...(project.draftDocument.settings.linkStyles ? { linkStyles: project.draftDocument.settings.linkStyles } : {})}
                   onCommit={saveGeometryPatches}
                   onDelete={deleteWidgets}
                   onDuplicate={duplicateWidgets}
@@ -1414,10 +1735,25 @@ export const StudioApp = () => {
                   onLayoutCommit={({ pageId: targetPageId, layout: targetLayout, minHeight }) =>
                     savePageLayout(targetPageId, targetLayout, { minHeight })
                   }
-                  onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges }) =>
-                    save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges })
+                  onTextCommit={({ pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges, marks }) =>
+                    save({ kind: "set-text", pageId: targetPageId, widgetId: targetWidgetId, text, colorRanges, marks })
                   }
-                  onSelectionChange={selectWidgetIds}
+                  onTextCommitPendingChange={({ commit, pending }) => {
+                    if (commit.pageId !== pageIdRef.current) return;
+                    const key = textCommitKey(commit.pageId, commit.widgetId);
+                    if (pending) pendingCanvasTextCommitsRef.current.set(key, commit);
+                    else pendingCanvasTextCommitsRef.current.delete(key);
+                  }}
+                  onTextSelectionChange={({ pageId: selectionPageId, widgetId: selectedTextWidgetId }) => {
+                    if (selectionPageId !== pageIdRef.current || selectionRef.current.primaryWidgetId !== selectedTextWidgetId) return;
+                    textSelectionCaptureRef.current?.(selectedTextWidgetId);
+                  }}
+                  onSelectionChange={({ pageId: selectionPageId, widgetIds: candidateIds }) => {
+                    const currentPage = projectRef.current?.draftDocument.pages
+                      .find((candidate) => candidate.id === pageIdRef.current) ?? null;
+                    if (!currentPage || currentPage.id !== selectionPageId) return;
+                    selectWidgetIds(candidateIds);
+                  }}
                   page={resolvedPage}
                   revealWidgetId={revealWidgetId}
                   selectedWidgetIds={selectedWidgetIds}
@@ -1445,10 +1781,7 @@ export const StudioApp = () => {
         editorPanel={editorPanel}
         onHome={navigateHome}
         onOpenPreview={enterPreview}
-        onTogglePanel={(panel) => {
-          if (panel === "guides") setSurfaceMode("canvas");
-          togglePanel(panel);
-        }}
+        onTogglePanel={togglePanel}
         pageCount={project.draftDocument.pages.length}
       />
 
@@ -1463,9 +1796,9 @@ export const StudioApp = () => {
           onDelete={(id) => void deletePage(id)}
           onDiscardDraft={discardPageDraft}
           onDuplicate={(id) => void duplicatePage(id)}
-          onEndDrag={() => setDraggedPageId(null)}
+          onEndDrag={pagesController.endPageDrag}
           onFinishDrop={(id, event) => void finishPageDrop(id, event)}
-          onOpen={(id) => { setPageId(id); setSelection(emptyCanvasSelection()); }}
+          onOpen={(id) => { setCurrentPage(id); setCanvasSelectionState(emptyCanvasSelection()); }}
           onSaveDetails={(id) => void savePageDetails(id)}
           pageDrafts={pageDrafts}
           pageId={page.id}
@@ -1474,12 +1807,12 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "devices" && (
-        <FloatingPanel ariaLabel="Devices" className="editor-panel-left panel-origin-devices devices-panel">
-          <header><h2>Devices</h2><span>D</span></header>
-          <button aria-label="Desktop" aria-pressed={layout === "desktop"} onClick={() => setLayout("desktop")} type="button"><small>{page.canvas.width}</small><span>▱</span><strong>Primary</strong></button>
-          <button aria-label="Mobile" aria-pressed={layout === "mobile"} onClick={() => setLayout("mobile")} type="button"><small>{page.mobileCanvasOverride?.width ?? 390}</small><span>▯</span><strong>Mobile</strong></button>
-          <p>Each device keeps sparse geometry overrides while sharing content.</p>
-        </FloatingPanel>
+        <DevicesPanel
+          desktopWidth={page.canvas.width}
+          layout={layout}
+          mobileWidth={page.mobileCanvasOverride?.width ?? 390}
+          onLayoutChange={setLayout}
+        />
       )}
 
       {editorPanel === "layers" && (
@@ -1495,7 +1828,10 @@ export const StudioApp = () => {
           onCancelDrag={cancelLayerDrag}
           onContinueDrag={continueLayerDrag}
           onEndDrag={endLayerDrag}
-          onOpenBackground={() => setEditorPanel("background")}
+          onOpenBackground={() => {
+            dismissAssetTray();
+            dispatchChrome({ type: "open-editor-panel", panel: "background" });
+          }}
           onSelect={selectLayer}
           onSetLocked={(id, locked) => void setLayerLocked(id, locked)}
           onSetVisibility={(id, visible) => void setLayerVisibility(id, visible)}
@@ -1504,62 +1840,37 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "background" && (
-        <FloatingPanel ariaLabel="Page background" className="editor-panel-left is-dark panel-origin-layers background-panel">
-          <div className="background-picker-body">
-            {activeBackgroundTab === "color" && <ColorPicker
-              busy={busy}
-              color={persistedBackgroundColor}
-              colorLibrary={project.draftDocument.settings.colorLibrary}
-              onCancel={() => previewPageBackground(null)}
-              onChange={(color) => savePageBackground(backgroundWithColor(color))}
-              onPreview={(color) => previewPageBackground(backgroundWithColor(color))}
-              onSaveColorLibrary={saveProjectColorLibrary}
-              subject="page"
-            />}
-
-            {activeBackgroundTab === "image" && (page.background.type === "image"
-              ? <BackgroundImageControls
-                background={page.background}
-                baseColor={backgroundColor}
-                busy={busy}
-                onChange={savePageBackground}
-                onUpload={(file) => void uploadBackgroundImage(file, "image")}
-                onPreview={previewPageBackground}
-                onRemove={() => {
-                  setBackgroundPanelTab("image");
-                  savePageBackground({ type: "color", color: backgroundColor });
-                }}
-                previewUrl={backgroundImagePreviewUrl}
-              />
-              : <BackgroundMediaPicker mode="image" busy={busy} onUpload={(file) => void uploadBackgroundImage(file, "image")} />
-            )}
-
-            {activeBackgroundTab === "slideshow" && (page.background.type === "slideshow"
-              ? <SlideshowControls background={page.background} busy={busy} onChange={savePageBackground} onChoose={() => void openBackgroundAssetTray()} />
-              : <BackgroundMediaPicker mode="slideshow" busy={busy} onChoose={() => void openBackgroundAssetTray()} onUpload={(file) => void uploadBackgroundImage(file, "slideshow")} />
-            )}
-
-            {activeBackgroundTab === "video" && <>
-              <BackgroundMediaPicker mode="video" busy={busy} onChoose={() => void loadVideoLibrary()} onUpload={(file) => void uploadBackgroundVideo(file)} />
-              {videoBackground && <section className="background-controls">
-                <label>Fit<select disabled={busy} onChange={(event) => savePageBackground({ ...videoBackground, fit: event.target.value as "cover" | "contain" })} value={videoBackground.fit}><option value="cover">Cover</option><option value="contain">Contain</option></select></label>
-              </section>}
-              {videoLibrary.length > 0 && <section className="background-video-library">
-                {videoLibrary.map((asset) => <button className="button button-quiet" disabled={busy} key={asset.assetVersionId} onClick={() => savePageBackground({ type: "video", assetVersionId: asset.assetVersionId, fit: "cover" })} type="button">Use saved video</button>)}
-              </section>}
-            </>}
-          </div>
-          <div className="background-tabs" role="tablist">
-            <button aria-label="Color" aria-selected={activeBackgroundTab === "color"} onClick={() => setBackgroundPanelTab("color")} role="tab" title="Color" type="button"><span aria-hidden="true" className="background-mode-color" style={backgroundColorStyle} /></button>
-            <button aria-label="Picture" aria-selected={activeBackgroundTab === "image"} onClick={() => setBackgroundPanelTab("image")} role="tab" title="Picture" type="button"><span aria-hidden="true" className="background-mode-picture" /></button>
-            <button aria-label="Slideshow" aria-selected={activeBackgroundTab === "slideshow"} onClick={() => setBackgroundPanelTab("slideshow")} role="tab" title="Slideshow" type="button"><span aria-hidden="true" className="background-mode-slideshow" /></button>
-            <button aria-label="Video" aria-selected={activeBackgroundTab === "video"} onClick={() => { setBackgroundPanelTab("video"); void loadVideoLibrary(); }} role="tab" title="Video" type="button"><span aria-hidden="true" className="background-mode-video" /></button>
-          </div>
-        </FloatingPanel>
+        <BackgroundPanel
+          activeTab={activeBackgroundTab}
+          background={page.background}
+          baseColor={backgroundColor}
+          backgroundColor={persistedBackgroundColor}
+          backgroundColorStyle={backgroundColorStyle}
+          busy={busy}
+          colorLibrary={project.draftDocument.settings.colorLibrary}
+          imagePreviewUrl={backgroundImagePreviewUrl}
+          onCancelPreview={() => previewPageBackground(null)}
+          onChange={savePageBackground}
+          onChooseSlideshow={() => void openAssetTrayIntent({ kind: "slideshow" })}
+          onColorChange={(color) => savePageBackground(backgroundWithColor(color))}
+          onColorPreview={(color) => previewPageBackground(backgroundWithColor(color))}
+          onLoadVideoLibrary={() => void loadVideoLibrary()}
+          onPreview={previewPageBackground}
+          onRemoveImage={() => {
+            setBackgroundPanelTab("image");
+            savePageBackground({ type: "color", color: backgroundColor });
+          }}
+          onSaveColorLibrary={saveProjectColorLibrary}
+          onTabChange={setBackgroundPanelTab}
+          onUploadImage={(file, mode) => void uploadBackgroundImage(file, mode)}
+          onUploadVideo={(file) => void uploadBackgroundVideo(file)}
+          onVideoChange={savePageBackground}
+          videoLibrary={videoLibrary}
+        />
       )}
 
       {editorPanel === "guides" && (
-        <GuidesPanel
+        <SharedGuidesPanel
           busy={busy}
           draftVersion={project.draftVersion}
           guides={page.guides}
@@ -1571,94 +1882,112 @@ export const StudioApp = () => {
       )}
 
       {editorPanel === "widgets" && (
-        <FloatingPanel ariaLabel="Widgets" className="editor-panel-left is-dark panel-origin-widgets widgets-panel">
-          <header><h2>Widgets</h2></header>
-          <div className="widget-palette">
-            <button aria-label="Text" disabled={busy} onClick={() => void createWidget("text")} type="button"><WidgetTypeIcon className="widget-symbol" kind="text" /><strong>Text</strong></button>
-            <button aria-label="Picture" disabled={busy} onClick={() => void openAssetTray(null)} type="button"><WidgetTypeIcon className="widget-symbol" kind="picture" /><strong>Picture</strong></button>
-            <button aria-label="Rectangle" disabled={busy} onClick={() => void createWidget("rectangle")} type="button"><WidgetTypeIcon className="widget-symbol" kind="rectangle" /><strong>Rectangle</strong></button>
-            <button aria-label="Ellipse" disabled={busy} onClick={() => void createWidget("ellipse")} type="button"><WidgetTypeIcon className="widget-symbol" kind="ellipse" /><strong>Ellipse</strong></button>
-            <button aria-label="Video" disabled title="Planned" type="button"><span className="widget-symbol disabled-symbol">▶</span><strong>Video</strong></button>
-            <button aria-label="Button" disabled title="Planned" type="button"><span className="widget-symbol disabled-symbol">↗</span><strong>Button</strong></button>
-          </div>
-          <h3>Presets</h3>
-          <p>Reusable presets arrive with the richer styling milestone.</p>
-        </FloatingPanel>
+        <WidgetPalettePanel
+          busy={busy}
+          onCreate={(type) => void createWidget(type)}
+          onCreatePreset={(preset) => void createWidgetFromPreset(preset)}
+          onOpenPicture={() => void openAssetTrayIntent({ kind: "add-picture" })}
+          presets={project.draftDocument.settings.widgetPresets ?? []}
+        />
       )}
 
       {editorPanel === "settings" && (
-        <FloatingPanel ariaLabel="Project settings" className="editor-panel-right panel-origin-settings project-settings-panel">
-          <header><h2>Project settings</h2></header>
-          <dl>
-            <div><dt>Title</dt><dd>{project.name}</dd></div>
-            <div><dt>URL</dt><dd>{publicViewerOrigin.replace(/^https?:\/\//, "")}/p/{project.slug}</dd></div>
-            <div><dt>Status</dt><dd>{project.publishedRevisionId ? "Published" : "Unpublished"}</dd></div>
-            <div><dt>Layout</dt><dd>{layout}</dd></div>
-          </dl>
-          <div className="settings-spacer" />
-          <button className="settings-row" disabled type="button">Code <span>Planned</span></button>
-          <button className="settings-row" disabled type="button">Domain <span>Planned</span></button>
-          <button className="settings-row" disabled type="button">Export <span>Planned</span></button>
-          <button className="button publish-button" disabled={busy} onClick={() => void publish()} type="button">Publish revision</button>
-          <a className="button button-quiet" href={`${publicViewerOrigin}/p/${project.slug}`} rel="noreferrer" target="_blank">Open Viewer</a>
-        </FloatingPanel>
+        <ProjectSettingsPanel
+          busy={busy}
+          layout={layout}
+          name={project.name}
+          onPublish={() => void publish()}
+          publicViewerOrigin={publicViewerOrigin}
+          published={Boolean(project.publishedRevisionId)}
+          slug={project.slug}
+        />
       )}
 
       {editorPanel === "inspector" && compatibleSelectedWidgetType !== "text" && widget?.type !== "text" && (
-        <FloatingPanel ariaLabel="Widget properties" className="editor-panel-right panel-origin-inspector inspector-panel">
-          <header><h2>{selectedWidgets.length > 1 ? `${selectedWidgets.length} ${widget?.type ?? "widget"}s` : widget?.name ?? "Properties"}</h2><span>{layout}</span></header>
-          {widget && resolvedWidget ? (
-            <section className="property-group">
-              {widget.type === "shape" && <ShapeInspector busy={busy} onSaveStyle={saveShapeStyle} widget={widget} />}
-              {widget.type === "picture" && (
-                <PictureInspector
-                  batch={selectedPictureWidgets.length > 1}
-                  busy={busy}
-                  draftVersion={project.draftVersion}
-                  onChooseImage={() => void openAssetTray(widget.id)}
-                  onSaveContent={savePictureContent}
-                  onSaveStyle={savePictureStyle}
-                  widget={widget}
-                />
-              )}
-              {selectedWidgets.length === 1 && <>
-                <h3>Geometry</h3>
-                <div className="geometry-grid">
-                  {editableGeometryProperties.map((property) => (
-                    <label key={property}>
-                      {property}
-                      <input
-                        defaultValue={resolvedWidget.geometry[property]}
-                        key={`${widget.id}-${layout}-${property}-${project.draftVersion}`}
-                        min={property === "width" || property === "height" ? 1 : undefined}
-                        onBlur={(event) => saveInspectorGeometry(property, Number(event.currentTarget.value))}
-                        step={property === "rotation" ? 1 : "any"}
-                        type="number"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </>}
-            </section>
-          ) : <p className="no-selection">Select a widget on the canvas or in Layers to edit it.</p>}
-        </FloatingPanel>
+        <WidgetPropertiesPanel
+          busy={busy}
+          colorLibrary={project.draftDocument.settings.colorLibrary}
+          draftVersion={project.draftVersion}
+          layout={layout}
+          onChoosePictureImage={() => {
+            if (widget?.type === "picture") void openAssetTrayIntent({ kind: "replace-picture", widgetId: widget.id });
+          }}
+          onPreviewShapeStyle={previewShapeStyle}
+          onSaveGeometry={saveInspectorGeometry}
+          onSaveColorLibrary={saveProjectColorLibrary}
+          onSavePictureContent={savePictureContent}
+          onSavePictureStyle={savePictureStyle}
+          onSaveShapeStyle={saveShapeStyle}
+          resolvedWidget={resolvedWidget}
+          selectedPictureCount={selectedPictureWidgets.length}
+          selectedWidgetCount={selectedWidgets.length}
+          widget={widget}
+        />
       )}
 
       {surfaceMode === "canvas" && compatibleSelectedWidgetType === "text" && widget?.type === "text" && resolvedWidget && (
-        <TextContextControls
+        <SharedTextContextControls
           activeControl={textControl}
           busy={busy}
           colorLibrary={project.draftDocument.settings.colorLibrary}
           draftVersion={project.draftVersion}
-          onControlChange={setTextControl}
+          fontLibrary={project.draftDocument.settings.fontLibrary}
+          globalStyles={workspaceTextStyles.styles}
+          globalLinkStyles={workspaceLinkStyles.styles}
+          onAdoptFont={adoptTextFont}
+          onApplyStyle={applyNamedTextStyle}
+          onControlChange={(control) => dispatchChrome({ type: "set-text-control", control })}
           onSaveGeometry={saveTextGeometry}
+          onSaveObjectAlign={saveTextObjectAlign}
           onSaveColorLibrary={saveProjectColorLibrary}
+          onSaveAnimation={saveTextAnimation}
+          onSaveCursor={saveTextCursor}
+          onSaveDraggable={saveTextDraggable}
+          onSaveAllPages={saveTextAllPages}
+          onSaveAbovePages={saveTextAbovePages}
+          onToggleStickyEdge={saveTextStickyEdge}
+          onSavePreset={saveTextPreset}
+          onSaveViewportAnchor={saveTextViewportAnchor}
+          onUploadCursor={(file) => void uploadTextCursor(file)}
+          onPreviewStyle={previewTextStyle}
+          onSaveGlobalStyles={saveWorkspaceTextStyles}
+          onSaveGlobalLinkStyles={saveWorkspaceLinkStyles}
           onSaveStyle={saveTextStyle}
-          onSaveTextColorRanges={(colorRanges) => void save({ kind: "set-text", pageId: page.id, widgetId: widget.id, text: widget.content.text, colorRanges })}
+          onSaveStyles={saveProjectTextStyles}
+          onSaveLinkStyles={saveProjectLinkStyles}
+          onSaveTextColor={saveTextColor}
+          onSaveInlineTextMark={saveInlineTextMark}
+          onSaveInlineTextLink={saveInlineTextLink}
+          onTextSelectionCaptureChange={(capture) => {
+            textSelectionCaptureRef.current = capture;
+          }}
+            linkPages={project.draftDocument.pages.map((candidate) => ({
+              id: candidate.id,
+              title: candidate.title,
+              anchors: candidate.widgets
+                .filter((candidateWidget) => candidateWidget.id !== widgetId)
+                .map((candidateWidget) => ({
+                  id: candidateWidget.id,
+                  label: candidateWidget.type === "text"
+                    ? candidateWidget.content.text.trim().replace(/\s+/g, " ").slice(0, 36) || "Text"
+                    : candidateWidget.type === "shape"
+                      ? candidateWidget.content.shape === "ellipse" ? "Ellipse" : "Rectangle"
+                      : "Picture"
+                }))
+          }))}
           selectionCount={selectedTextWidgets.length}
+          styles={project.draftDocument.settings.textStyles}
+          linkStyles={project.draftDocument.settings.linkStyles ?? []}
+          usedStyleIds={usedTextStyleIds}
           flipX={resolvedWidget.geometry.flipX ?? false}
           flipY={resolvedWidget.geometry.flipY ?? false}
           rotation={resolvedWidget.geometry.rotation}
+          draggable={selectedTextWidgets.length > 0 && selectedTextWidgets.every((candidate) => candidate.draggable === true)}
+          allPages={selectedTextWidgets.length > 0 && selectedTextWidgets.every((candidate) => candidate.allPages === true)}
+          abovePages={selectedTextWidgets.length > 0 && selectedTextWidgets.every((candidate) => candidate.abovePages === true)}
+          stickyEdges={selectedTextWidgets.length > 0 ? widget.stickyEdges : undefined}
+          hasPendingCanvasTextCommit={pendingCanvasTextCommitsRef.current.has(textCommitKey(page.id, widget.id))}
+          viewportAnchor={selectedTextWidgets.length > 0 && selectedTextWidgets.every((candidate) => candidate.viewportAnchor === widget.viewportAnchor) ? widget.viewportAnchor : undefined}
           widget={widget}
         />
       )}
@@ -1671,7 +2000,7 @@ export const StudioApp = () => {
           onCopyLink={() => void copyPreviewLink()}
           onDeviceChange={setPreviewDevice}
           onEdit={exitPreview}
-          onPanelChange={setPreviewPanel}
+          onPanelChange={(panel) => dispatchChrome({ type: "set-preview-panel", panel })}
           onPublish={() => void publish()}
           onToggleOption={setPreviewOption}
           options={previewOptions}
@@ -1682,1108 +2011,8 @@ export const StudioApp = () => {
   );
 };
 
-/** Shared Readymag-style color control for page, text, and future widget colors. */
-const ColorPicker = ({
-  busy,
-  color,
-  colorLibrary: persistedColorLibrary,
-  onCancel,
-  onChange,
-  onPreview,
-  onSaveColorLibrary,
-  subject
-}: {
-  busy: boolean;
-  color: string;
-  colorLibrary: ProjectColorLibrary;
-  onCancel: () => void;
-  onChange: (color: string) => void;
-  onPreview: (color: string) => void;
-  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
-  subject: "page" | "text";
-}) => {
-  const dragModeRef = useRef<"surface" | "hue" | null>(null);
-  const hexEditingRef = useRef(false);
-  const draggedColorSlotRef = useRef<number | null>(null);
-  const pickerRef = useRef(colorPickerPosition(color));
-  const [picker, setPicker] = useState(pickerRef.current);
-  const [hexValue, setHexValue] = useState(hexValueForColor(color));
-  const [colorLibrary, setColorLibrary] = useState<ProjectColorLibrary>(() => [...persistedColorLibrary]);
-  const [isColorLibraryOpen, setColorLibraryOpen] = useState(false);
-  const [selectedColorSlot, setSelectedColorSlot] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (dragModeRef.current) return;
-    const next = colorPickerPosition(color);
-    pickerRef.current = next;
-    setPicker(next);
-    if (!hexEditingRef.current) setHexValue(hexValueForColor(color));
-  }, [color]);
-
-  useEffect(() => {
-    setColorLibrary([...persistedColorLibrary]);
-  }, [persistedColorLibrary]);
-
-  const persistColorLibrary = (next: ProjectColorLibrary): void => {
-    setColorLibrary([...next]);
-    onSaveColorLibrary(next);
-  };
-
-  const setPickerValue = (next: { hue: number; saturation: number; value: number }): void => {
-    pickerRef.current = next;
-    setPicker(next);
-    const nextColor = colorFromHsv(next);
-    if (!hexEditingRef.current) setHexValue(hexValueForColor(nextColor));
-    onPreview(nextColor);
-  };
-
-  const resetHexInput = (): void => {
-    const next = colorPickerPosition(color);
-    pickerRef.current = next;
-    setPicker(next);
-    setHexValue(hexValueForColor(color));
-    onCancel();
-  };
-
-  const finishHexEdit = (): void => {
-    if (!hexEditingRef.current) return;
-    hexEditingRef.current = false;
-    const nextColor = colorFromHexInput(hexValue);
-    if (!nextColor) {
-      resetHexInput();
-      return;
-    }
-
-    const next = colorPickerPosition(nextColor);
-    pickerRef.current = next;
-    setPicker(next);
-    setHexValue(hexValueForColor(nextColor));
-    if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
-  };
-
-  const updateSurface = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const saturation = clampPercentage((event.clientX - bounds.left) / bounds.width * 100);
-    const value = clampPercentage((1 - (event.clientY - bounds.top) / bounds.height) * 100);
-    setPickerValue({ ...pickerRef.current, saturation, value });
-  };
-
-  const updateHue = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const hue = Math.round(clampPercentage((event.clientX - bounds.left) / bounds.width * 100) * 3.6) % 360;
-    setPickerValue({ ...pickerRef.current, hue });
-  };
-
-  const beginDrag = (mode: "surface" | "hue", event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (busy) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragModeRef.current = mode;
-    if (mode === "surface") updateSurface(event);
-    else updateHue(event);
-  };
-
-  const continueDrag = (mode: "surface" | "hue", event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (dragModeRef.current !== mode) return;
-    if (mode === "surface") updateSurface(event);
-    else updateHue(event);
-  };
-
-  const finishDrag = (mode: "surface" | "hue", event: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (dragModeRef.current !== mode) return;
-    if (mode === "surface") updateSurface(event);
-    else updateHue(event);
-    dragModeRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    const nextColor = colorFromHsv(pickerRef.current);
-    if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
-  };
-
-  const cancelDrag = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    dragModeRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    const next = colorPickerPosition(color);
-    pickerRef.current = next;
-    setPicker(next);
-    onCancel();
-  };
-
-  const savePickerColor = (): void => {
-    const nextColor = colorFromHsv(pickerRef.current).toLowerCase();
-    const existingSlot = colorLibrary.findIndex((candidate) => candidate === nextColor);
-    if (existingSlot >= 0) {
-      setColorLibraryOpen(true);
-      return;
-    }
-    const emptySlot = [...projectColorLibrarySmallSlots, ...projectColorLibraryLargeSlots]
-      .find((slot) => colorLibrary[slot] === null);
-    if (emptySlot === undefined) return;
-    const nextLibrary = [...colorLibrary];
-    nextLibrary[emptySlot] = nextColor;
-    persistColorLibrary(nextLibrary);
-    setColorLibraryOpen(true);
-  };
-
-  const applyLibraryColor = (slot: number): void => {
-    const nextColor = colorLibrary[slot];
-    if (!nextColor) return;
-    const next = colorPickerPosition(nextColor);
-    pickerRef.current = next;
-    setPicker(next);
-    setHexValue(hexValueForColor(nextColor));
-    setSelectedColorSlot(slot);
-    onPreview(nextColor);
-    if (nextColor.toLowerCase() !== color.toLowerCase()) onChange(nextColor);
-  };
-
-  const removeSelectedLibraryColor = (): void => {
-    if (selectedColorSlot === null || colorLibrary[selectedColorSlot] === null) return;
-    const nextLibrary = [...colorLibrary];
-    nextLibrary[selectedColorSlot] = null;
-    persistColorLibrary(nextLibrary);
-    setSelectedColorSlot(null);
-    if (nextLibrary.every((candidate) => candidate === null)) setColorLibraryOpen(false);
-  };
-
-  const beginColorLibraryDrag = (slot: number, event: ReactDragEvent<HTMLButtonElement>): void => {
-    if (busy || colorLibrary[slot] === null) return;
-    draggedColorSlotRef.current = slot;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", String(slot));
-  };
-
-  const finishColorLibraryDrop = (slot: number, event: ReactDragEvent<HTMLElement>): void => {
-    event.preventDefault();
-    const sourceSlot = draggedColorSlotRef.current;
-    draggedColorSlotRef.current = null;
-    if (busy || sourceSlot === null || sourceSlot === slot || colorLibrary[sourceSlot] === null) return;
-    const nextLibrary = [...colorLibrary];
-    [nextLibrary[sourceSlot], nextLibrary[slot]] = [nextLibrary[slot]!, nextLibrary[sourceSlot]!];
-    persistColorLibrary(nextLibrary);
-    setSelectedColorSlot((current) => current === sourceSlot ? slot : current === slot ? sourceSlot : current);
-  };
-
-  const colorLibrarySlot = (slot: number, size: "large" | "small") => {
-    const savedColor = colorLibrary[slot];
-    if (!savedColor) return <span
-      aria-hidden="true"
-      className={`background-color-library-slot is-${size}`}
-      key={slot}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => finishColorLibraryDrop(slot, event)}
-    />;
-    return <button
-      aria-label={`Apply saved color ${savedColor.toUpperCase()}`}
-      className={`background-color-library-slot is-${size}${selectedColorSlot === slot ? " is-selected" : ""}`}
-      draggable={!busy}
-      key={slot}
-      onClick={() => applyLibraryColor(slot)}
-      onDragEnd={() => { draggedColorSlotRef.current = null; }}
-      onDragOver={(event) => event.preventDefault()}
-      onDragStart={(event) => beginColorLibraryDrag(slot, event)}
-      onDrop={(event) => finishColorLibraryDrop(slot, event)}
-      style={{ "--library-color": savedColor } as CSSProperties}
-      type="button"
-    />;
-  };
-
-  const pickerColor = colorFromHsv(picker);
-  const pickerStyle = {
-    "--background-color": pickerColor,
-    "--background-color-hue": `${picker.hue}deg`,
-    "--background-color-hue-x": `${picker.hue / 3.6}%`,
-    "--background-color-x": `${picker.saturation}%`,
-    "--background-color-y": `${100 - picker.value}%`
-  } as CSSProperties;
-
-  const hasSavedColors = colorLibrary.some((candidate) => candidate !== null);
-  const hasSelectedLibraryColor = selectedColorSlot !== null && colorLibrary[selectedColorSlot] !== null;
-
-  return <section className="background-color-picker" style={pickerStyle}>
-    {isColorLibraryOpen && hasSavedColors && <section aria-label="Project color library" className="background-color-library">
-      <div className="background-color-library-large-slots">
-        {projectColorLibraryLargeSlots.map((slot) => colorLibrarySlot(slot, "large"))}
-      </div>
-      <div className="background-color-library-small-slots">
-        {projectColorLibrarySmallSlots.map((slot) => colorLibrarySlot(slot, "small"))}
-      </div>
-      <div className="background-color-library-scope"><strong>Project</strong><span>Global</span></div>
-    </section>}
-    <button
-      aria-label={`Choose ${subject} color`}
-      className="background-color-surface"
-      disabled={busy}
-      onPointerCancel={cancelDrag}
-      onPointerDown={(event) => beginDrag("surface", event)}
-      onPointerMove={(event) => continueDrag("surface", event)}
-      onPointerUp={(event) => finishDrag("surface", event)}
-      type="button"
-    />
-    <div className="background-color-meta">
-      {hasSavedColors ? <button
-        aria-expanded={isColorLibraryOpen}
-        aria-label="Open project color library"
-        className="background-color-library-toggle"
-        disabled={busy}
-        onClick={() => setColorLibraryOpen((current) => !current)}
-        type="button"
-      ><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></button>
-        : <span aria-hidden="true" className="background-color-swatch" />}
-      <input
-        aria-label={`${subject === "page" ? "Page" : "Text"} color value`}
-        autoCapitalize="characters"
-        className="background-color-hex"
-        disabled={busy}
-        inputMode="text"
-        maxLength={7}
-        onBlur={finishHexEdit}
-        onChange={(event) => {
-          const nextValue = event.currentTarget.value.replace(/\s/g, "").toUpperCase();
-          setHexValue(nextValue);
-          const nextColor = colorFromHexInput(nextValue);
-          if (!nextColor) return;
-          const nextPicker = colorPickerPosition(nextColor);
-          pickerRef.current = nextPicker;
-          setPicker(nextPicker);
-          onPreview(nextColor);
-        }}
-        onFocus={(event) => {
-          hexEditingRef.current = true;
-          event.currentTarget.select();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            finishHexEdit();
-            event.currentTarget.blur();
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            hexEditingRef.current = false;
-            resetHexInput();
-            event.currentTarget.blur();
-          }
-        }}
-        pattern="#[0-9A-Fa-f]{6}|[0-9A-Fa-f]{6}"
-        spellCheck={false}
-        type="text"
-        value={hexValue}
-      />
-      {hasSelectedLibraryColor ? <button aria-label="Remove selected project color" className="background-color-delete" disabled={busy} onClick={removeSelectedLibraryColor} type="button" />
-        : <button aria-label="Save color to project library" className="background-color-add" disabled={busy || colorLibrary.every((candidate) => candidate !== null) && !colorLibrary.includes(pickerColor.toLowerCase())} onClick={savePickerColor} type="button">+</button>}
-    </div>
-    <button
-      aria-label={`Choose ${subject} hue`}
-      className="background-hue-rail"
-      disabled={busy}
-      onPointerCancel={cancelDrag}
-      onPointerDown={(event) => beginDrag("hue", event)}
-      onPointerMove={(event) => continueDrag("hue", event)}
-      onPointerUp={(event) => finishDrag("hue", event)}
-      type="button"
-    />
-  </section>;
-};
-
-const BackgroundMediaPicker = ({
-  busy,
-  mode,
-  onChoose,
-  onUpload
-}: {
-  busy: boolean;
-  mode: "image" | "slideshow" | "video";
-  onChoose?: () => void;
-  onUpload: (file: File | null) => void;
-}) => {
-  const isVideo = mode === "video";
-  const isPicture = mode === "image";
-  const title = mode === "image" ? "Picture" : mode === "slideshow" ? "Slideshow" : "Background video";
-  const uploadLabel = isVideo ? "Upload MP4" : "Upload image";
-  return <section
-    aria-label={`${title} background source`}
-    className="background-media-picker"
-    onDragOver={(event) => event.preventDefault()}
-    onDrop={(event) => {
-      event.preventDefault();
-      onUpload(event.dataTransfer.files.item(0));
-    }}
-  >
-    <h3>{title}</h3>
-    <p>Drop file here</p>
-    {isPicture ? <span aria-label="Search or paste URL" className="background-media-search">Search or paste URL</span> : <>
-      <span aria-hidden="true" className="background-media-icon">{isVideo ? "▶" : "▧"}</span>
-      <div className="background-media-actions"><button className="button button-quiet" disabled={busy || !onChoose} onClick={onChoose} type="button">Choose saved</button></div>
-    </>}
-    <label className="background-media-upload">
-      <input aria-label={uploadLabel} accept={isVideo ? "video/mp4" : "image/jpeg,image/png,image/webp"} disabled={busy} onChange={(event) => { onUpload(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} type="file" />
-    </label>
-  </section>;
-};
-
-const BackgroundImageControls = ({
-  background,
-  baseColor,
-  busy,
-  onChange,
-  onUpload,
-  onPreview,
-  onRemove,
-  previewUrl
-}: {
-  background: Extract<PageBackground, { type: "image" }>;
-  baseColor: string;
-  busy: boolean;
-  onChange: (background: PageBackground) => void;
-  onUpload: (file: File | null) => void;
-  onPreview: (background: PageBackground | null) => void;
-  onRemove: () => void;
-  previewUrl: string | undefined;
-}) => <section
-  aria-label="Selected background picture"
-  className="background-image-controls"
-  style={{ backgroundImage: previewUrl ? `linear-gradient(rgb(27 27 27 / 55%), rgb(27 27 27 / 55%)), url("${previewUrl}")` : undefined }}
->
-  <label aria-label="Replace picture" className="background-image-replace">
-    <input accept="image/jpeg,image/png,image/webp" aria-label="Replace picture" disabled={busy} onChange={(event) => { onUpload(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} type="file" />
-  </label>
-  <BackgroundOpacityControl background={background} baseColor={baseColor} busy={busy} onChange={onChange} onPreview={onPreview} />
-  <button aria-label="Remove background picture" className="background-image-remove" disabled={busy} onClick={(event) => { event.stopPropagation(); onRemove(); }} title="Remove picture" type="button">×</button>
-</section>;
-
-const BackgroundOpacityControl = ({
-  background,
-  baseColor,
-  busy,
-  onChange,
-  onPreview
-}: {
-  background: Extract<PageBackground, { type: "image" }>;
-  baseColor: string;
-  busy: boolean;
-  onChange: (background: PageBackground) => void;
-  onPreview: (background: PageBackground | null) => void;
-}) => {
-  const draggingRef = useRef(false);
-  const opacityRef = useRef(Math.round((background.opacity ?? 1) * 100));
-  const [opacity, setOpacity] = useState(opacityRef.current);
-
-  useEffect(() => {
-    if (draggingRef.current) return;
-    const next = Math.round((background.opacity ?? 1) * 100);
-    opacityRef.current = next;
-    setOpacity(next);
-  }, [background.opacity]);
-
-  const updatePreview = (next: number): void => {
-    const bounded = Math.min(100, Math.max(0, next));
-    opacityRef.current = bounded;
-    setOpacity(bounded);
-    onPreview({ ...background, opacity: bounded / 100 });
-  };
-
-  // Range input `change` events are browser-scheduled and can arrive after a
-  // parent save rerender. Pointer coordinates are the source of truth during a
-  // captured drag, so a second drag begins from its actual pointer position
-  // instead of a stale controlled value.
-  const updatePreviewFromPointer = (event: ReactPointerEvent<HTMLInputElement>): void => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    if (bounds.width <= 0) return;
-    updatePreview(Math.round(((event.clientX - bounds.left) / bounds.width) * 100));
-  };
-
-  const commit = (): void => onChange({ ...background, opacity: opacityRef.current / 100 });
-
-  const controlStyle = {
-    "--background-opacity-color": baseColor
-  } as CSSProperties;
-
-  return <label className="background-image-opacity-control" style={controlStyle}>
-    <span aria-hidden="true">{opacity}</span>
-    <input
-      aria-label="Background image opacity"
-      disabled={busy}
-      max={100}
-      min={0}
-      onChange={(event) => {
-        const next = Number(event.currentTarget.value);
-        if (draggingRef.current) updatePreview(next);
-        else {
-          opacityRef.current = next;
-          setOpacity(next);
-          onChange({ ...background, opacity: next / 100 });
-        }
-      }}
-      onPointerCancel={(event) => {
-        draggingRef.current = false;
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        opacityRef.current = Math.round((background.opacity ?? 1) * 100);
-        setOpacity(opacityRef.current);
-        onPreview(null);
-      }}
-      onPointerDown={(event) => {
-        draggingRef.current = true;
-        event.currentTarget.setPointerCapture(event.pointerId);
-        updatePreviewFromPointer(event);
-      }}
-      onPointerMove={(event) => {
-        if (draggingRef.current) updatePreviewFromPointer(event);
-      }}
-      onPointerUp={(event) => {
-        if (!draggingRef.current) return;
-        draggingRef.current = false;
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        commit();
-      }}
-      step={1}
-      type="range"
-      value={opacity}
-    />
-  </label>;
-};
-
-const SlideshowControls = ({
-  background,
-  busy,
-  onChange,
-  onChoose
-}: {
-  background: Extract<PageBackground, { type: "slideshow" }>;
-  busy: boolean;
-  onChange: (background: PageBackground) => void;
-  onChoose: () => void;
-}) => <section className="background-controls">
-  <button className="button button-quiet" disabled={busy || background.assetVersionIds.length >= 20} onClick={onChoose} type="button">Add picture</button>
-  <label>Seconds per image<input disabled={busy} max={60} min={1} onChange={(event) => onChange({ ...background, intervalMs: Number(event.target.value) * 1_000 })} type="number" value={background.intervalMs / 1_000} /></label>
-  <label>Fit<select disabled={busy} onChange={(event) => onChange({ ...background, fit: event.target.value as "cover" | "contain" })} value={background.fit}><option value="cover">Cover</option><option value="contain">Contain</option></select></label>
-  <ol className="slideshow-list">
-    {background.assetVersionIds.map((id, index) => <li key={id}><span>Image {index + 1}</span><button disabled={busy || background.assetVersionIds.length === 1} onClick={() => onChange({ ...background, assetVersionIds: background.assetVersionIds.filter((candidate) => candidate !== id) })} type="button">Remove</button></li>)}
-  </ol>
-</section>;
-
-const GuidesPanel = ({
-  busy,
-  draftVersion,
-  guides,
-  layout,
-  onGuidesChange,
-  onLayoutChange,
-  width
-}: {
-  busy: boolean;
-  draftVersion: number;
-  guides: PageGuides;
-  layout: LayoutName;
-  onGuidesChange: (patch: Partial<PageGuides>) => void;
-  onLayoutChange: (patch: { width?: number; minHeight?: number }) => void;
-  width: number;
-}) => {
-  const [tab, setTab] = useState<"guides" | "grid">("guides");
-  const guidesVisible = guides.showVertical || guides.showHorizontal;
-
-  const saveGuideNumber = (
-    rawValue: string,
-    fallback: number,
-    patch: (value: number) => Partial<PageGuides>,
-    minimum: number,
-    maximum: number,
-    integer = false
-  ): void => saveFiniteStyle(rawValue, fallback, (value) => {
-    const bounded = Math.min(maximum, Math.max(minimum, integer ? Math.round(value) : value));
-    onGuidesChange(patch(bounded));
-  });
-
-  return <aside aria-label="Guides" className="editor-floating-panel editor-panel-right panel-origin-guides guides-panel">
-    <header className="guides-panel-header">
-      <div aria-label="Guides and grid tabs" className="guides-panel-tabs" role="tablist">
-        <button aria-selected={tab === "guides"} onClick={() => setTab("guides")} role="tab" type="button">Guides</button>
-        <button aria-selected={tab === "grid"} onClick={() => setTab("grid")} role="tab" type="button">Grid</button>
-      </div>
-      <span aria-hidden="true" className="guides-panel-menu">• <i /> <i /></span>
-    </header>
-
-    <section className="guides-scale-section">
-      <label className="guide-scale-toggle">
-        <span>Scale layout</span>
-        <input aria-label="Scale layout" checked={guides.scaleLayout} disabled={busy} onChange={(event) => onGuidesChange({ scaleLayout: event.currentTarget.checked })} type="checkbox" />
-        <i aria-hidden="true" />
-      </label>
-      <label className={`guide-line-field${guides.scaleLayout ? "" : " is-disabled"}`}>
-        <span>Limit scale at</span>
-        <input aria-label="Limit scale at" defaultValue={guides.scaleLimit} disabled={busy || !guides.scaleLayout} key={`scale-limit-${draftVersion}`} max={20_000} min={240} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.scaleLimit, (scaleLimit) => ({ scaleLimit }), 240, 20_000)} type="number" />
-      </label>
-      <label className="guide-line-field guide-width-centered-field">
-        <span>Width centered</span>
-        <input aria-label="Width centered" defaultValue={width} disabled={busy} key={`${layout}-${draftVersion}-width`} min={240} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, width, (value) => onLayoutChange({ width: Math.max(240, value) }))} type="number" />
-      </label>
-    </section>
-
-    {tab === "guides" ? <section aria-label="Guide settings" className="guide-settings guide-settings-guides">
-      <label className="guide-primary-number">
-        <span aria-hidden="true" className="guide-columns-mark" />
-        <input aria-label="Guide columns" defaultValue={guides.columns} disabled={busy} key={`columns-${draftVersion}`} max={24} min={1} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.columns, (columns) => ({ columns }), 1, 24, true)} type="number" />
-      </label>
-      <div className="guide-secondary-numbers">
-        <label><span>Gutter</span><i aria-hidden="true" className="guide-gutter-mark" /><input aria-label="Guide gutter" defaultValue={guides.gutter} disabled={busy} key={`gutter-${draftVersion}`} max={200} min={0} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gutter, (gutter) => ({ gutter }), 0, 200)} type="number" /></label>
-        <label><span>Margin</span><i aria-hidden="true" className="guide-margin-mark" /><input aria-label="Guide margin" defaultValue={guides.margin} disabled={busy} key={`margin-${draftVersion}`} max={1000} min={0} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.margin, (margin) => ({ margin }), 0, 1_000)} type="number" /></label>
-        <label><span>Row step</span><i aria-hidden="true" className="guide-row-mark" /><input aria-label="Horizontal guide row step" defaultValue={guides.horizontalStep} disabled={busy} key={`step-${draftVersion}`} max={500} min={4} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.horizontalStep, (horizontalStep) => ({ horizontalStep }), 4, 500)} type="number" /></label>
-      </div>
-      <div className="guide-axis-toggles">
-        <button aria-pressed={guides.showVertical} disabled={busy} onClick={() => onGuidesChange({ showVertical: !guides.showVertical })} type="button">Vertical</button>
-        <button aria-pressed={guides.showHorizontal} disabled={busy} onClick={() => onGuidesChange({ showHorizontal: !guides.showHorizontal })} type="button">Horizontal</button>
-      </div>
-    </section> : <section aria-label="Grid settings" className="guide-settings guide-settings-grid">
-      <label className="guide-grid-number">
-        <span aria-hidden="true" className="guide-grid-columns-mark" />
-        <input aria-label="Grid columns" defaultValue={guides.gridColumns} disabled={busy} key={`grid-columns-${draftVersion}`} max={96} min={1} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gridColumns, (gridColumns) => ({ gridColumns }), 1, 96, true)} type="number" />
-      </label>
-      <label className="guide-grid-number">
-        <span aria-hidden="true" className="guide-grid-rows-mark" />
-        <input aria-label="Grid row size" defaultValue={guides.gridRowSize} disabled={busy} key={`grid-size-${draftVersion}`} max={1_000} min={4} onBlur={(event) => saveGuideNumber(event.currentTarget.value, guides.gridRowSize, (gridRowSize) => ({ gridRowSize }), 4, 1_000)} type="number" />
-      </label>
-    </section>}
-
-    <nav aria-label="Guide display controls" className="guide-shortcut-grid">
-      <button aria-pressed={guidesVisible} disabled={busy} onClick={() => onGuidesChange({ showVertical: !guidesVisible, showHorizontal: !guidesVisible })} type="button"><strong>Guides</strong><kbd>H</kbd></button>
-      <button aria-pressed={guides.showGrid} disabled={busy} onClick={() => onGuidesChange({ showGrid: !guides.showGrid })} type="button"><strong>Grid</strong><kbd>G</kbd></button>
-      <button aria-pressed={guides.snap} disabled={busy} onClick={() => onGuidesChange({ snap: !guides.snap })} type="button"><strong>Snap</strong><kbd>S</kbd></button>
-      <button aria-pressed={guides.showSizes} disabled={busy} onClick={() => onGuidesChange({ showSizes: !guides.showSizes })} type="button"><strong>Sizes</strong><kbd>X</kbd></button>
-    </nav>
-  </aside>;
-};
-
-const TextContextControls = ({
-  activeControl,
-  busy,
-  colorLibrary,
-  draftVersion,
-  onControlChange,
-  onSaveGeometry,
-  onSaveColorLibrary,
-  onSaveStyle,
-  onSaveTextColorRanges,
-  selectionCount,
-  flipX,
-  flipY,
-  rotation,
-  widget
-}: {
-  activeControl: TextControl;
-  busy: boolean;
-  colorLibrary: ProjectColorLibrary;
-  draftVersion: number;
-  onControlChange: (control: TextControl) => void;
-  onSaveGeometry: (patch: GeometryPatch) => void;
-  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
-  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
-  onSaveTextColorRanges: (colorRanges: TextColorRange[]) => void;
-  selectionCount: number;
-  flipX: boolean;
-  flipY: boolean;
-  rotation: number;
-  widget: TextWidget;
-}) => {
-  const toggle = (control: Exclude<TextControl, null>): void => onControlChange(activeControl === control ? null : control);
-  const isEditingSubmenu = activeControl === "edit-menu" || activeControl === "typography" || activeControl === "edit-align" || activeControl === "text-color";
-  const colorSelectionRef = useRef<TextSelectionRange | null>(null);
-
-  useEffect(() => {
-    colorSelectionRef.current = null;
-  }, [widget.id]);
-
-  const captureTextSelection = (): void => {
-    // Always replace the stored range: a new collapsed selection must not
-    // accidentally recolour an older range from a previous edit session.
-    colorSelectionRef.current = textSelectionRangeFor(widget.id);
-  };
-
-  // The complete rail belongs to the active WYSIWYG session. Preventing its
-  // buttons from taking focus keeps the browser's live selection highlighted;
-  // opening a settings panel is not an outside click or a text-edit commit.
-  const preserveTextSelectionOnPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    event.stopPropagation();
-    event.preventDefault();
-    captureTextSelection();
-  };
-
-  const openEditControl = (control: "typography" | "edit-align" | "text-color"): void => {
-    onControlChange(activeControl === control ? "edit-menu" : control);
-  };
-
-  return <aside aria-label="Text controls" className="text-context-controls">
-    {activeControl === "typography" && <TypographyPopover busy={busy} draftVersion={draftVersion} onSaveStyle={onSaveStyle} widget={widget} />}
-    {(activeControl === "align" || activeControl === "edit-align") && <TextAlignPopover busy={busy} onSaveStyle={onSaveStyle} widget={widget} />}
-    {activeControl === "text-color" && <TextColorPopover
-      busy={busy}
-      colorLibrary={colorLibrary}
-      onSaveColorLibrary={onSaveColorLibrary}
-      onSaveStyle={onSaveStyle}
-      onSaveTextColorRanges={onSaveTextColorRanges}
-      selection={colorSelectionRef.current}
-      widget={widget}
-    />}
-    {activeControl === "rotate" && <TextRotatePopover busy={busy} flipX={flipX} flipY={flipY} onSaveGeometry={onSaveGeometry} rotation={rotation} />}
-    <nav aria-label="Text control actions" className="text-context-rail">
-      {isEditingSubmenu ? <>
-        <button aria-label="Typography" aria-pressed={activeControl === "typography"} disabled={busy} onClick={() => openEditControl("typography")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextTypographyIcon /><EditorControlTip label="Typography" position="left" /></button>
-        <button aria-label="Align" aria-pressed={activeControl === "edit-align"} disabled={busy} onClick={() => openEditControl("edit-align")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextAlignIcon /><EditorControlTip label="Align" position="left" /></button>
-        <button aria-label="Color" aria-pressed={activeControl === "text-color"} disabled={busy} onClick={() => openEditControl("text-color")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextColorIcon color={widget.style.color} /><EditorControlTip label="Color" position="left" /></button>
-      </> : <>
-        <button aria-label="Edit" aria-pressed={false} disabled={busy} onClick={() => onControlChange("edit-menu")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextEditIcon /><EditorControlTip label="Edit" position="left" /></button>
-        <button aria-label="Align" aria-pressed={activeControl === "align"} disabled={busy} onClick={() => toggle("align")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextAlignIcon /><EditorControlTip label="Align" position="left" /></button>
-        <button aria-label="Rotate" aria-pressed={activeControl === "rotate"} disabled={busy} onClick={() => toggle("rotate")} onPointerDown={preserveTextSelectionOnPointerDown} type="button"><TextRotateIcon /><EditorControlTip label="Rotate" position="left" /></button>
-      </>}
-    </nav>
-  </aside>;
-};
-
-const TextEditIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18 10.6 6h2.8L17 18M9 13.3h6" /></svg>;
-const TextTypographyIcon = () => <span aria-hidden="true" className="text-typography-icon">T</span>;
-const TextAlignIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 11h14M5 15h14M5 19h14" /></svg>;
-const TextRotateIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18.4 9A7.2 7.2 0 1 0 19 15" /><path d="m18.4 4.8.1 4.4-4.4.1" /></svg>;
-const TextColorIcon = ({ color }: { color: string }) => <span aria-hidden="true" className="text-color-icon" style={{ "--text-color-icon": color } as CSSProperties} />;
-
-const TypographyPopover = ({
-  busy,
-  draftVersion,
-  onSaveStyle,
-  widget
-}: {
-  busy: boolean;
-  draftVersion: number;
-  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
-  widget: TextWidget;
-}) => {
-  const selectedFont = getFont(widget.style.fontId);
-  const currentWeight = typeof widget.style.fontWeight === "number" ? widget.style.fontWeight : 400;
-  const fontWeights = selectedFont?.weights ?? [currentWeight];
-
-  return <section aria-label="Text typography controls" className="text-control-popover text-edit-popover">
-    <button className="text-control-select" disabled type="button">No style <span>⌄</span></button>
-    <label className="text-control-select">
-      <span className="editor-visually-hidden">Font family</span>
-      <select
-        aria-label="Font family"
-        disabled={busy}
-        onChange={(event) => {
-          const font = getFont(event.target.value);
-          if (!font) return;
-          const nextWeight = font.weights.some((weight) => weight === currentWeight) ? currentWeight : font.weights[0]!;
-          onSaveStyle({ fontId: font.id, fontWeight: nextWeight });
-        }}
-        value={widget.style.fontId ?? ""}
-      >
-        <option disabled value="">Legacy fallback</option>
-        {fontCatalog.map((font) => <option key={font.id} value={font.id}>{font.family}</option>)}
-      </select>
-    </label>
-    <label className="text-control-weight">
-      <span>Weight</span>
-      <select aria-label="Font weight" disabled={busy || !selectedFont} onChange={(event) => onSaveStyle({ fontWeight: Number(event.target.value) })} value={currentWeight}>
-        {fontWeights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}
-      </select>
-    </label>
-    <div className="text-edit-metrics">
-      <label>
-        <span className="editor-visually-hidden">Font size</span>
-        <input defaultValue={widget.style.fontSize} disabled={busy} key={`${widget.id}-font-size-${draftVersion}`} min={1} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.fontSize, (value) => onSaveStyle({ fontSize: value }))} type="number" />
-      </label>
-      <label>
-        <span className="editor-visually-hidden">Line height</span>
-        <input defaultValue={widget.style.lineHeight} disabled={busy} key={`${widget.id}-line-height-${draftVersion}`} min={0.5} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.lineHeight, (value) => onSaveStyle({ lineHeight: value }))} step="any" type="number" />
-      </label>
-      <label className="text-letter-spacing">
-        <span>a</span>
-        <input aria-label="Letter spacing" defaultValue={widget.style.letterSpacing} disabled={busy} key={`${widget.id}-letter-spacing-${draftVersion}`} onBlur={(event) => saveFiniteStyle(event.currentTarget.value, widget.style.letterSpacing, (value) => onSaveStyle({ letterSpacing: value }))} step="any" type="number" />
-        <span>b</span>
-      </label>
-    </div>
-  </section>;
-};
-
-const TextColorPopover = ({
-  busy,
-  colorLibrary,
-  onSaveColorLibrary,
-  onSaveStyle,
-  onSaveTextColorRanges,
-  selection,
-  widget
-}: {
-  busy: boolean;
-  colorLibrary: ProjectColorLibrary;
-  onSaveColorLibrary: (colorLibrary: ProjectColorLibrary) => void;
-  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
-  onSaveTextColorRanges: (colorRanges: TextColorRange[]) => void;
-  selection: TextSelectionRange | null;
-  widget: TextWidget;
-}) => {
-  const applyColor = (color: string): void => {
-    if (!selection) {
-      onSaveStyle({ color });
-      return;
-    }
-    try {
-      onSaveTextColorRanges(recolorTextRange(widget.content.colorRanges, selection, color, widget.content.text.length));
-    } catch {
-      // The source text can change as direct editing commits. Falling back to
-      // the element color is deterministic and never leaves an invalid range.
-      onSaveStyle({ color });
-    }
-  };
-
-  return <section aria-label="Text color controls" className="text-control-popover text-color-popover">
-    <ColorPicker
-      busy={busy}
-      color={widget.style.color}
-      colorLibrary={colorLibrary}
-      onCancel={() => undefined}
-      onChange={applyColor}
-      onPreview={() => undefined}
-      onSaveColorLibrary={onSaveColorLibrary}
-      subject="text"
-    />
-  </section>;
-};
-
-const TextAlignPopover = ({ busy, onSaveStyle, widget }: {
-  busy: boolean;
-  onSaveStyle: (patch: Omit<TextStylePatch, "type">) => void;
-  widget: TextWidget;
-}) => {
-  const fixedHeight = widget.style.sizing === "fixed";
-  const verticalAlign = widget.style.verticalAlign ?? "top";
-
-  return <section aria-label="Text alignment controls" className="text-control-popover text-align-popover">
-    <h2>Align</h2>
-    <nav aria-label="Text alignment">
-      {(["left", "center", "right", "justify"] as const).map((alignment) => (
-        <button aria-label={`Align ${alignment}`} aria-pressed={(widget.style.textAlign ?? "left") === alignment} disabled={busy} key={alignment} onClick={() => onSaveStyle({ textAlign: alignment })} type="button"><TextAlignmentMark alignment={alignment} /></button>
-      ))}
-    </nav>
-    <div className="text-control-divider" />
-    <h3>Resizing</h3>
-    <nav aria-label="Text resizing" className="text-resizing-options">
-      <button aria-label="Automatic text height" aria-pressed={!fixedHeight} disabled={busy} onClick={() => onSaveStyle({ sizing: "auto" })} type="button"><TextAutoHeightIcon /></button>
-      <button aria-label="Fixed text height" aria-pressed={fixedHeight} disabled={busy} onClick={() => onSaveStyle({ sizing: "fixed" })} type="button"><TextFixedHeightIcon /></button>
-      {fixedHeight && <span aria-label="Fixed text vertical alignment" className="text-vertical-align-options">
-        <button aria-label="Stick text to top" aria-pressed={verticalAlign === "top"} disabled={busy} onClick={() => onSaveStyle({ verticalAlign: "top" })} type="button"><TextVerticalAlignIcon edge="top" /></button>
-        <button aria-label="Stick text to bottom" aria-pressed={verticalAlign === "bottom"} disabled={busy} onClick={() => onSaveStyle({ verticalAlign: "bottom" })} type="button"><TextVerticalAlignIcon edge="bottom" /></button>
-      </span>}
-    </nav>
-  </section>;
-};
-
-const TextAlignmentMark = ({ alignment }: { alignment: NonNullable<TextWidget["style"]["textAlign"]> }) => <svg aria-hidden="true" viewBox="0 0 24 24"><path d={alignment === "left" ? "M4 6h16M4 10h11M4 14h16M4 18h9" : alignment === "center" ? "M4 6h16M7 10h10M4 14h16M6 18h12" : alignment === "right" ? "M4 6h16M9 10h11M4 14h16M11 18h9" : "M4 6h16M4 10h16M4 14h16M4 18h16"} /></svg>;
-const TextAutoHeightIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h16" /></svg>;
-const TextFixedHeightIcon = () => <svg aria-hidden="true" viewBox="0 0 24 24"><rect height="11" rx=".5" width="12" x="6" y="6.5" /></svg>;
-const TextVerticalAlignIcon = ({ edge }: { edge: "top" | "bottom" }) => <svg aria-hidden="true" viewBox="0 0 18 18"><path d={edge === "top" ? "M9 14V4m0 0-3 3m3-3 3 3" : "M9 4v10m0 0-3-3m3 3 3-3"} /></svg>;
-
-const TextRotatePopover = ({
-  busy,
-  flipX,
-  flipY,
-  onSaveGeometry,
-  rotation
-}: {
-  busy: boolean;
-  flipX: boolean;
-  flipY: boolean;
-  onSaveGeometry: (patch: GeometryPatch) => void;
-  rotation: number;
-}) => {
-  const [value, setValue] = useState(String(Math.round(rotation)));
-  const inputRef = useRef<HTMLInputElement>(null);
-  const interactionRef = useRef<{ pointerId: number; startY: number; startRotation: number; dragging: boolean } | null>(null);
-  const editingRef = useRef(false);
-  const valueRef = useRef(value);
-
-  const setRotationValue = (nextValue: string): void => {
-    valueRef.current = nextValue;
-    setValue(nextValue);
-  };
-
-  useEffect(() => {
-    if (!editingRef.current && !interactionRef.current?.dragging) setRotationValue(String(Math.round(rotation)));
-  }, [rotation]);
-
-  const commit = (): void => {
-    const nextRotation = Number(valueRef.current);
-    if (!Number.isFinite(nextRotation)) {
-      setRotationValue(String(Math.round(rotation)));
-      return;
-    }
-    if (nextRotation !== rotation) onSaveGeometry({ rotation: nextRotation });
-  };
-  const applyRotation = (rawValue: string): void => {
-    setRotationValue(rawValue);
-    const nextRotation = Number(rawValue);
-    if (Number.isFinite(nextRotation) && nextRotation !== rotation) onSaveGeometry({ rotation: nextRotation });
-  };
-  const quarterTurn = (degrees: number): void => {
-    const nextRotation = rotation + degrees;
-    setRotationValue(String(nextRotation));
-    onSaveGeometry({ rotation: nextRotation });
-  };
-  const visualRotation = value.trim().length > 0 ? value : "0";
-  const digitWidth = [...visualRotation].reduce((total, character) => total + (character === "-" ? 13 : character === "." ? 10 : 22), 0);
-  const inputWidth = Math.max(34, digitWidth + 10);
-  const degreeOffset = Math.round(digitWidth / 2 + 2);
-
-  return <section aria-label="Text rotation controls" className="text-control-popover text-rotate-popover">
-    <h2>Rotate</h2>
-    <label className="text-rotation-value" style={{ "--rotation-degree-offset": `${degreeOffset}px`, "--rotation-input-width": `${inputWidth}px` } as CSSProperties}>
-      <span className="editor-visually-hidden">Rotation degrees</span>
-      <input
-        aria-label="Rotation degrees"
-        inputMode="decimal"
-        onBlur={() => {
-          editingRef.current = false;
-          commit();
-        }}
-        onChange={(event) => applyRotation(event.currentTarget.value)}
-        onFocus={() => {
-          editingRef.current = true;
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") {
-            setRotationValue(String(Math.round(rotation)));
-            event.currentTarget.blur();
-          }
-        }}
-        onPointerDown={(event) => {
-          interactionRef.current = { pointerId: event.pointerId, startY: event.clientY, startRotation: Number(valueRef.current) || rotation, dragging: false };
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }}
-        onPointerMove={(event) => {
-          const interaction = interactionRef.current;
-          if (!interaction || interaction.pointerId !== event.pointerId) return;
-          const delta = interaction.startY - event.clientY;
-          if (!interaction.dragging && Math.abs(delta) < 3) return;
-          interaction.dragging = true;
-          event.preventDefault();
-          applyRotation(String(Math.round(interaction.startRotation + delta)));
-        }}
-        onPointerUp={(event) => {
-          const interaction = interactionRef.current;
-          if (!interaction || interaction.pointerId !== event.pointerId) return;
-          interactionRef.current = null;
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-          if (interaction.dragging) {
-            event.preventDefault();
-            inputRef.current?.blur();
-          }
-        }}
-        onPointerCancel={(event) => {
-          if (interactionRef.current?.pointerId !== event.pointerId) return;
-          interactionRef.current = null;
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        }}
-        ref={inputRef}
-        type="text"
-        value={value}
-      />
-      <span aria-hidden="true">°</span>
-    </label>
-    <nav aria-label="Rotation actions" className="text-rotate-actions">
-      <button aria-label="Rotate counterclockwise 90 degrees" disabled={busy} onClick={() => quarterTurn(-90)} type="button"><QuarterTurnIcon direction="counterclockwise" /></button>
-      <button aria-label="Flip horizontal" aria-pressed={flipX} disabled={busy} onClick={() => onSaveGeometry({ flipX: !flipX })} type="button"><FlipHorizontalIcon /></button>
-      <button aria-label="Flip vertical" aria-pressed={flipY} disabled={busy} onClick={() => onSaveGeometry({ flipY: !flipY })} type="button"><FlipVerticalIcon /></button>
-      <button aria-label="Rotate clockwise 90 degrees" disabled={busy} onClick={() => quarterTurn(90)} type="button"><QuarterTurnIcon direction="clockwise" /></button>
-    </nav>
-  </section>;
-};
-
-const QuarterTurnIcon = ({ direction }: { direction: "clockwise" | "counterclockwise" }) => <svg aria-hidden="true" viewBox="0 0 28 28">
-  <path d={direction === "clockwise" ? "M8 11a8 8 0 0 1 12 1m0 0-4-1m4 1-1-4" : "M20 11a8 8 0 0 0-12 1m0 0 4-1m-4 1 1-4"} />
-  <rect fill="currentColor" height="10" rx="1" stroke="none" width="12" x="8" y="16" />
-</svg>;
-
-const FlipHorizontalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M14 7v14" /><path d="m5 22 8-14v14Z" fill="currentColor" stroke="none" /><path d="m23 22-8-14v14Z" fill="#bbb" stroke="none" /></svg>;
-const FlipVerticalIcon = () => <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M7 14h14" /><path d="m22 5-14 8h14Z" fill="#bbb" stroke="none" /><path d="m22 23-14-8h14Z" fill="currentColor" stroke="none" /></svg>;
-
 const pageBackgroundColor = (background: PageBackground, fallback: string): string =>
   background.type === "color" ? background.color : background.type === "image" ? background.color ?? fallback : fallback;
-
-/** Returns a stable character range only when the browser selection belongs to one Text widget. */
-const textSelectionRangeFor = (widgetId: string): TextSelectionRange | null => {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-  const root = Array.from(document.querySelectorAll<HTMLElement>(".sm-text[data-widget-id]"))
-    .find((element) => element.dataset.widgetId === widgetId);
-  if (!root) return null;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
-  const start = textEditorOffsetBefore(root, range.startContainer, range.startOffset);
-  const end = textEditorOffsetBefore(root, range.endContainer, range.endOffset);
-  if (start === null || end === null) return null;
-  return start < end ? { start, end } : end < start ? { start: end, end: start } : null;
-};
-
-const nextPageTitle = (titles: readonly string[]): string => {
-  const occupied = new Set(titles);
-  let number = titles.length + 1;
-  let title = `Page ${number}`;
-  while (occupied.has(title)) title = `Page ${++number}`;
-  return title;
-};
-
-const nextPageSlug = (slugs: readonly string[]): string => {
-  const occupied = new Set(slugs);
-  let number = slugs.length + 1;
-  let slug = `page-${number}`;
-  while (occupied.has(slug)) slug = `page-${++number}`;
-  return slug;
-};
-
-const moveIdRelativeToTarget = (
-  ids: readonly string[],
-  sourceId: string,
-  targetId: string,
-  position: "before" | "after"
-): string[] => {
-  if (sourceId === targetId) return [...ids];
-  const sourceIndex = ids.indexOf(sourceId);
-  const targetIndex = ids.indexOf(targetId);
-  if (sourceIndex < 0 || targetIndex < 0) return [];
-  const reordered = [...ids];
-  reordered.splice(sourceIndex, 1);
-  const targetIndexAfterRemoval = reordered.indexOf(targetId);
-  reordered.splice(targetIndexAfterRemoval + (position === "after" ? 1 : 0), 0, sourceId);
-  return reordered;
-};
-
-const sameIdOrder = (left: readonly string[], right: readonly string[]): boolean => left.length === right.length
-  && left.every((candidate, index) => candidate === right[index]);
-
-const orderWidgetsForLayerPanel = (widgets: readonly Widget[], layout: LayoutName): Widget[] => widgets
-  .map((widget, sourceIndex) => ({ widget, sourceIndex, zIndex: resolveWidget(widget, layout).geometry.zIndex }))
-  .sort((left, right) => right.zIndex - left.zIndex || left.sourceIndex - right.sourceIndex)
-  .map(({ widget }) => widget);
-
-const makeWidget = ({
-  type,
-  language,
-  baseCanvas,
-  layoutCanvas,
-  layout,
-  zIndex,
-  ordinal
-}: {
-  type: NewWidgetType;
-  language: string;
-  baseCanvas: Canvas;
-  layoutCanvas: Canvas;
-  layout: LayoutName;
-  zIndex: number;
-  ordinal: number;
-}): Widget => {
-  const baseGeometry = centredGeometry(baseCanvas, type, zIndex, ordinal);
-  const layoutGeometry = centredGeometry(layoutCanvas, type, zIndex, ordinal);
-  const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
-  const id = `${type}-${createClientId()}`;
-
-  if (type === "text") {
-    const font = fontCatalog[0];
-    return {
-      id,
-      name: `Text ${ordinal + 1}`,
-      type: "text",
-      geometry: baseGeometry,
-      visible: true,
-      layoutOverrides,
-      content: { text: "New headline", tag: "h1", language },
-      style: {
-        color: "#20212c",
-        fontFamily: `${font.family}, ${font.fallback}`,
-        fontId: font.id,
-        fontSize: 72,
-        lineHeight: 0.95,
-        letterSpacing: -2,
-        fontWeight: 400,
-        textAlign: "left",
-        sizing: "auto",
-        verticalAlign: "top"
-      }
-    };
-  }
-
-  return {
-    id,
-    name: `${type === "rectangle" ? "Rectangle" : "Ellipse"} ${ordinal + 1}`,
-    type: "shape",
-    geometry: baseGeometry,
-    visible: true,
-    layoutOverrides,
-    content: { shape: type === "rectangle" ? "rectangle" : "ellipse" },
-    style: { fill: type === "rectangle" ? "#5e4fc4" : "#f8b864", borderRadius: type === "rectangle" ? 24 : 999 }
-  };
-};
-
-const makePictureWidget = ({
-  asset,
-  baseCanvas,
-  layoutCanvas,
-  layout,
-  zIndex,
-  ordinal
-}: {
-  asset: ImageAsset;
-  baseCanvas: Canvas;
-  layoutCanvas: Canvas;
-  layout: LayoutName;
-  zIndex: number;
-  ordinal: number;
-}): PictureWidget => {
-  const type: NewWidgetType = "rectangle";
-  const baseGeometry = {
-    ...centredGeometry(baseCanvas, type, zIndex, ordinal),
-    width: Math.min(520, baseCanvas.width - 48),
-    height: Math.min(420, baseCanvas.minHeight - 48)
-  };
-  const layoutGeometry = {
-    ...centredGeometry(layoutCanvas, type, zIndex, ordinal),
-    width: Math.min(520, layoutCanvas.width - 48),
-    height: Math.min(420, layoutCanvas.minHeight - 48)
-  };
-  const layoutOverrides = layout === "mobile" ? { mobile: sparseGeometry(baseGeometry, layoutGeometry) } : {};
-  return {
-    id: `picture-${createClientId()}`,
-    name: `Image ${ordinal + 1}`,
-    type: "picture",
-    geometry: baseGeometry,
-    visible: true,
-    layoutOverrides,
-    content: { assetVersionId: asset.assetVersionId, alt: "", decorative: true },
-    style: { objectFit: "cover", borderRadius: 0, focalPoint: { x: 0.5, y: 0.5 } }
-  };
-};
-
-const centredGeometry = (canvas: Canvas, type: NewWidgetType, zIndex: number, ordinal: number): Geometry => {
-  const cascade = (ordinal % 5) * 24;
-  const width = type === "text" ? Math.min(520, canvas.width - 48) : Math.min(260, canvas.width - 48);
-  const height = type === "text" ? Math.min(160, canvas.minHeight - 48) : Math.min(260, canvas.minHeight - 48);
-  return {
-    x: Math.round((canvas.width - width) / 2 + cascade),
-    y: Math.round((canvas.minHeight - height) / 2 + cascade),
-    width,
-    height,
-    rotation: 0,
-    zIndex,
-    opacity: 1
-  };
-};
-
-const sparseGeometry = (base: Geometry, layout: Geometry): Partial<Geometry> => ({
-  ...(base.x === layout.x ? {} : { x: layout.x }),
-  ...(base.y === layout.y ? {} : { y: layout.y }),
-  ...(base.width === layout.width ? {} : { width: layout.width }),
-  ...(base.height === layout.height ? {} : { height: layout.height }),
-  ...(base.rotation === layout.rotation ? {} : { rotation: layout.rotation }),
-  ...(base.zIndex === layout.zIndex ? {} : { zIndex: layout.zIndex }),
-  ...(base.opacity === layout.opacity ? {} : { opacity: layout.opacity })
-});
 
 const AuthScreen = ({
   bootstrap,

@@ -25,6 +25,29 @@ export const workspaceMembers = pgTable(
   (table) => [primaryKey({ columns: [table.workspaceId, table.userId] })]
 );
 
+/** Explicit Google Fonts Library choices reused by later blank projects. */
+export const workspaceFontLibraries = pgTable("workspace_font_libraries", {
+  workspaceId: text("workspace_id").primaryKey().references(() => workspaces.id, { onDelete: "cascade" }),
+  fontIds: jsonb("font_ids").$type<string[]>().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
+});
+
+/** Workspace-wide Text styles are materialised into each project document. */
+export const workspaceTextStyleLibraries = pgTable("workspace_text_style_libraries", {
+  workspaceId: text("workspace_id").primaryKey().references(() => workspaces.id, { onDelete: "cascade" }),
+  styles: jsonb("styles").$type<unknown[]>().notNull(),
+  version: integer("version").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
+});
+
+/** Workspace-wide Link styles are materialised into every project document. */
+export const workspaceLinkStyleLibraries = pgTable("workspace_link_style_libraries", {
+  workspaceId: text("workspace_id").primaryKey().references(() => workspaces.id, { onDelete: "cascade" }),
+  styles: jsonb("styles").$type<unknown[]>().notNull(),
+  version: integer("version").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow()
+});
+
 export const projectCollections = pgTable(
   "project_collections",
   {

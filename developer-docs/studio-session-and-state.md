@@ -3,8 +3,8 @@
 `apps/studio/src/draft-session.ts` is the only owner of a loaded project draft,
 its asset render context, route-load generation, generation-scoped FIFO command writer, conflict
 recovery, and undo/redo history. `studio-app.tsx` renders the session snapshot
-and owns user-interface choices; it must not add another write queue, project
-version ref, or history stack.
+and composes focused UI controllers; it must not add another write queue,
+project version ref, history stack, or independent chrome flags.
 
 ## DraftSession contract
 
@@ -32,23 +32,58 @@ version ref, or history stack.
   session reports that failed action without clearing valid history, cancelling
   later writes, or reloading a draft that was never changed.
 - Undo sends the stored inverse batch and redo sends the stored forward batch.
-  New Studio code must never send `restore-document`.
+  The shared command union no longer contains `restore-document`; any new
+  history operation must have a scoped inverse contract.
 
 ## Explicit Studio state invariants
 
 - `CanvasSelection` is `{ widgetIds, primaryWidgetId }`. IDs are unique and
   valid for the active page; the primary ID is the last selected ID or `null`
   when empty. All Canvas, Layers, deletion, copy, and route-reset transitions
-  use this state.
+  use this state. `StudioApp` updates the rendered state and its synchronous
+  selection ref through one setter. Async controllers must read that ref after
+  a save rather than applying a side effect to the selection captured when the
+  request began. Canvas selection reports include their owning page ID;
+  `StudioApp` rejects a duplicate, paste, delete, or pointer completion from a
+  page that is no longer active.
+- `studio-chrome.ts` owns the single valid combination of Canvas/Preview mode,
+  one dock/inspector panel, one Text contextual control, one Preview panel, and
+  one typed asset-tray intent. Callers dispatch semantic transitions; they do
+  not close one flag and open another with separate `setState` calls. Preview
+  excludes editor panels/trays, a Picture add/replace intent excludes a
+  slideshow intent, and selection synchronization preserves Layers plus a
+  same-primary Text control while clearing incompatible inspector state.
 - A project route owns its selected page/widgets, reveal target, unsaved page
   fields, layer drag, media tray/library, background preview, layout, editor
   panel, text control, and Preview options. `resetProjectTransientState()`
   clears them before a new project load or a return to the workspace.
+- Image-tray intent is mutually exclusive: a Picture add/replace target and a
+  background-slideshow target cannot coexist. Every tray open, close, page
+  change, route reset, and asset upload advances its library-request
+  generation. A late image/video list or upload response therefore cannot
+  repopulate a dismissed tray, overwrite a newer library result, or apply UI
+  state to another page/project. Background upload may finish server-side after
+  navigation, but it must not enqueue a page-background command once its
+  originating page is no longer active.
+- `pages-controller.ts`, `layers-controller.ts`, and `media-controller.ts` own
+  their feature-local drafts, drag state, request generations, validation, and
+  command intent. `studio-app.tsx` supplies the one `DraftSession.save` adapter
+  and composes their outputs. Widget construction is centralized in
+  `widget-factory.ts`; front-to-back ordering is centralized in
+  `studio-ordering.ts`.
 - Draft loading/saving is derived from `DraftSessionSnapshot`; other exclusive
   operations are named `authentication`, `session`, `asset-upload`, and
   `publishing`. `pendingWrites` counts only the active route generation, so
   Preview is blocked by that draft's writes but not a stale request from a
-  prior route.
+  prior route. Canvas also reports the synchronous pre-queue window of a
+  deferred WYSIWYG commit. Preview remains in edit mode during that window and
+  while the resulting draft write is queued, so it cannot mount a Viewer from
+  the pre-edit draft.
+- Any async controller effect that changes transient UI after persistence must
+  capture the owning project/page/layout when it starts and re-check the live
+  route/layout before it applies that effect. Layers uses this rule for
+  reorder notices, visibility-driven selection removal, and lock notices;
+  media request generations apply the equivalent rule to trays and uploads.
 - The outside-pointer dismissal policy must preserve a panel for an interaction
   on a selected Canvas widget, its selection frame, a floating panel, dock,
   asset tray, or Preview control. Only a true Canvas/outside interaction may
@@ -62,5 +97,11 @@ version ref, or history stack.
   an in-flight success or failure, local inverse failure, and transport
   project-ID validation.
 - `canvas-selection.test.ts` covers the primary-selection invariant.
+- `studio-chrome.test.ts`, `canvas-interaction.test.ts`, and
+  `studio-ordering.test.ts` cover mutually exclusive chrome/gesture ownership
+  (including page/layout rejection) and deterministic ordering independently
+  from React markup.
 - Browser tests remain responsible for DOM-only behavior such as WYSIWYG text
-  range preservation, panel dismissal, drag/resize, and Preview blocking.
+  range preservation, panel dismissal (including child asset trays), drag/resize,
+  and Preview blocking, including the deferred text-commit window before the
+  command enters `DraftSession`.

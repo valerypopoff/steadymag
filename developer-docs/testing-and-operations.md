@@ -68,6 +68,10 @@ visible, and a failed chunk presents a reload action rather than leaving the
 editor surface blank. Retain an equivalent recovery path if its load boundary
 or split point changes.
 
+`pnpm test` is the stable alias for the repository-wide `pnpm test:unit`
+suite. Do not recursively invoke package-local Vitest scripts: the shared
+discovery configuration intentionally owns one cross-workspace test graph.
+
 `pnpm test:e2e` defaults to the dedicated port-8081 disposable Compose stack,
 formed by `compose.yaml` plus `compose.e2e.yaml`, not the ordinary port-80
 local stack. The override pins `PUBLIC_VIEWER_ORIGIN` to the port-8081 Viewer
@@ -82,6 +86,18 @@ rejected unless the caller explicitly sets
 then gets a fresh project cloned from the untouched bootstrap seed through the
 normal expected-version command API. This removes the shared-project ordering
 hazard without adding a privileged test-only data path.
+
+Browser helpers must wait for an authoritative settled draft revision
+(`Draft vN`), not merely a matching status message or the transient
+`Saving…` state: success notices may be intentionally quiet, may be reused by
+two consecutive actions, and do not identify which command settled. The
+publish helper follows the same rule: it waits for the specific publish POST to
+succeed before treating the public revision as available; the success notice is
+only a UI confirmation after that durable boundary. The
+workspace Google-font library is deliberately shared across scenario projects;
+tests should assert that a newly remembered font is present, Roboto remains
+first, and the library has no duplicates rather than asserting a globally
+fixed complete list.
 
 If the target already has an owner, provide both `STEADYMAG_E2E_EMAIL` and
 `STEADYMAG_E2E_PASSWORD`; the suite otherwise stops before changing anything.
@@ -102,8 +118,16 @@ the scenario manifest and baseline-update procedure.
 - Studio draft lifecycle and atomic selection invariants:
   `apps/studio/src/draft-session.test.ts` and
   `apps/studio/src/canvas-selection.test.ts`
+- Feature-controller ownership and widget-stack construction:
+  `apps/studio/src/layers-controller.test.ts`,
+  `media-controller.test.ts`, and `widget-factory.test.ts`
 - Canvas geometry and selection math:
   `apps/studio/src/canvas-geometry.test.ts`
+- Typography multiplier/pixel conversion, project-font creation fallback, and
+  project Text-style command/history coverage:
+  `apps/studio/src/typography-values.test.ts`,
+  `apps/studio/src/widget-factory.test.ts`, and
+  `packages/document-model/src/{resolve,command-history}.test.ts`
 - App service rules/assets/projects: `apps/app/src/services/*.test.ts` and
   `apps/app/src/app.test.ts`
 - Viewer-runtime deployment manifest validation:
@@ -117,6 +141,13 @@ the scenario manifest and baseline-update procedure.
 - Browser publication/Studio flows: seam-specific `e2e/*.spec.ts` files plus
   the shared `e2e/support/` fixture/helpers and manifest; see
   [`../e2e/README.md`](../e2e/README.md) before moving a scenario.
+  `preview.spec.ts` specifically protects both settled Viewer entry and the
+  deferred WYSIWYG-commit interval before a save reaches the draft queue.
+  `text-and-widgets.spec.ts` also owns rail transition phases, metric typing and
+  scrubbing, upper/lower typography-lock behavior, system-font exclusion,
+  project adoption, and same-origin Preview/public delivery. `ui-visuals.spec.ts` freezes the typography panel,
+  its variable-runner, dual-lock, and static-dropdown states, the font picker, and
+  Google-font library geometry.
 - E2E safety guard: `e2e/support/e2e-target.test.ts` proves that automatic
   bootstrap remains local by default, a remote empty instance requires an
   explicit acknowledgement, and generated credentials cannot cross target or
@@ -139,7 +170,14 @@ target that already has an owner or is not local. It creates normal projects
 through the App,
 captures browser resource/heap/scroll measurements and a local raw Playwright
 trace, then writes the reviewed JSON baseline under `performance/baselines/`.
-The trace is intentionally ignored because it is host-specific and can be large.
+The fresh report is checked against the reviewed
+`library-100-budget.json` contract after it is written; a failure keeps the
+trace/report for diagnosis and exits nonzero. The trace is intentionally ignored
+because it is host-specific and can be large.
+The profiler also rejects a malformed budget before bootstrapping its disposable
+workspace and rejects incomplete report telemetry rather than substituting zero
+values for missing metrics; finite profile measurements must also be
+non-negative.
 After a profile, inspect `docker compose -p steadymag-profile ... ps` and remove
 only that named disposable stack with the documented `down -v` command.
 

@@ -51,9 +51,9 @@ The background picker has solid, picture, slideshow, and video tabs. Before an
 image is selected, Picture exposes a compact upload/select surface rather than
 a modal. After selection it provides replace, opacity, and remove controls.
 `fit` and focal point remain validated durable/rendered image fields, but the
-selected-image editor does not yet expose controls for changing them; treat
-that as pending Background/media panel work rather than supported authoring
-UI. Removing an image returns to the retained solid base. The
+selected-image editor does not yet expose controls for changing them; they are
+future authoring scope, not an incomplete panel extraction. Removing an image
+returns to the retained solid base. The
 opacity control visually interpolates from the chosen background colour to
 white and updates the visible background while dragged. Its pointer interaction
 captures the active pointer: releasing outside the narrow range control commits
@@ -79,6 +79,10 @@ Picture alt fields.
   `apps/app/src/db/schema.ts`
 - object-storage adapter: `apps/app/src/storage/object-storage.ts`
 - HTTP authorization/streaming: `apps/app/src/app.ts`
-- picker UI: `apps/studio/src/studio-app.tsx`
+- picker UI: `apps/studio/src/background-controls.tsx` and
+  `apps/studio/src/color-picker.tsx`; workspace image-tray presentation:
+  `apps/studio/src/asset-tray.tsx`. These modules report values/files through
+  callbacks only; asset authorization, upload, and document writes remain in
+  `StudioApp` and the App boundary.
 - shared background/Picture rendering: `packages/renderer/src/page-background.tsx`
   and `packages/renderer/src/picture-widget.tsx`

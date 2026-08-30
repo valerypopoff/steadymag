@@ -3,7 +3,7 @@ import type { CSSProperties, ReactElement } from "react";
 import type { AssetRenderContext, PictureAssetManifestEntry, ResolvedWidget } from "@steadymag/document-model";
 
 import type { AssetUrlFor } from "./viewer-types.js";
-import { widgetPresentationStyle } from "./widget-presentation.js";
+import { widgetPresentationStyle, widgetStickyDataAttributes, widgetViewportAnchorDataAttributes } from "./widget-presentation.js";
 
 export const PictureWidget = ({
   widget,
@@ -19,9 +19,12 @@ export const PictureWidget = ({
   return (
     <figure
       className="sm-widget sm-picture"
+      {...widgetStickyDataAttributes(widget.viewportAnchor ? undefined : widget.stickyEdges, widget.geometry)}
+      {...widgetViewportAnchorDataAttributes(widget.viewportAnchor)}
       data-widget-id={widget.id}
+      id={widget.id}
       style={{
-        ...widgetPresentationStyle(widget.geometry),
+        ...widgetPresentationStyle(widget.geometry, widget.viewportAnchor ? undefined : widget.stickyEdges),
         borderRadius: `${widget.style.borderRadius}px`,
         overflow: "hidden",
         "--sm-object-fit": widget.style.objectFit,

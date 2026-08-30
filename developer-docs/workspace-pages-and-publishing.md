@@ -9,7 +9,11 @@ subcollections. Project names and collection names are trimmed/normalized and
 must be 1–100 characters.
 
 `ProjectService.createProject()` creates a blank version-5 document, a globally
-unique public project slug, and exactly one Home page (`index`). `createSeededProject()`
+unique public project slug, and exactly one Home page (`index`). Its initial
+font library is **Roboto** plus the workspace’s previously remembered explicit
+Google Fonts Library choices, in adoption order. That remembered list is a
+workspace preference—not a project command—so importing, undoing, or editing a
+document cannot silently alter future blank-project defaults. `createSeededProject()`
 is development/bootstrap support, not a second document format.
 
 Project cards may render a draft preview but must not introduce a second cached

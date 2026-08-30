@@ -6,9 +6,9 @@
 | --- | --- | --- |
 | `apps/studio` | React authoring UI, transient selection/gestures/popovers; `DraftSession` owns loading, the serialized draft mutation client, recovery, and session history | document validation, public rendering semantics, direct database access |
 | `apps/app` | Fastify HTTP boundary, sessions, PostgreSQL repositories, draft conflicts, immutable publishing, media authorization | Canvas interaction state or Studio-only chrome |
-| `packages/document-model` | schema v5 types, migration, validation, command application, page/layout resolution, geometry/text-colour utilities | React/HTTP/database knowledge |
+| `packages/document-model` | schema v6 types, migration, validation, command application, page/layout resolution, geometry/text-colour/style utilities | React/HTTP/database knowledge |
 | `packages/renderer` | deterministic resolved-page HTML/CSS for Canvas, Preview, and public Viewer | persistence, authentication, selection/handles |
-| `packages/font-catalog` | reviewed local font metadata and locked asset licensing | runtime font discovery or remote requests |
+| `packages/font-catalog` | reviewed bundled Google font metadata and locked asset licensing | runtime font discovery or remote requests |
 
 The key parity rule is: Studio composes its authoring overlays around a
 `ViewerCanvas` and shared static widgets; it uses the Studio text adapter only
@@ -70,7 +70,8 @@ make every `pointermove` a network write.
 
 Private routes require the current session: bootstrap/login/logout/session;
 project and collection list/create/move; draft read and command save; asset
-list/upload; authenticated draft media; draft Preview; and publish.
+list/upload; authenticated draft media; draft Preview; publish; and explicit
+Google Fonts Library registration for the workspace’s later blank projects.
 
 Public routes are intentionally narrow:
 
@@ -106,7 +107,7 @@ hostnames. See [Testing and operations](testing-and-operations.md).
 - Production object storage values are `S3_ENDPOINT`, `S3_REGION`,
   `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and
   `S3_FORCE_PATH_STYLE` as appropriate for the provider.
-- The App verifies local font SHA-256 values at startup. Renderer font URLs are
+- The App verifies bundled Google font SHA-256 values at startup. Renderer font URLs are
   same-origin; no runtime request is made to Google Fonts or another provider.
 - The local bootstrap flow is for a fresh self-hosted instance. Do not expose a
   fresh instance publicly until an owner is created and normal deployment

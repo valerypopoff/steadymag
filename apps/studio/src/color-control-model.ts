@@ -15,10 +15,44 @@ export const colorFromHexInput = (value: string): string | null => {
   return /^[0-9a-f]{6}$/i.test(normalized) ? `#${normalized.toLowerCase()}` : null;
 };
 
-export const hexValueForColor = (color: string): string => colorFromHexInput(color)?.slice(1).toUpperCase() ?? "000000";
+/** Canonicalizes every persisted CSS hex form accepted by the command layer. */
+export const normalizeHexColor = (color: string): string | null => {
+  const normalized = color.trim().replace(/^#/, "");
+  if (!/^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(normalized)) return null;
+  const expanded = normalized.length <= 4
+    ? [...normalized].map((digit) => `${digit}${digit}`).join("")
+    : normalized;
+  return `#${expanded.toLowerCase()}`;
+};
+
+/** The picker has no alpha control, so channel edits preserve a stored alpha. */
+export const colorWithPreservedAlpha = (opaqueColor: string, sourceColor: string): string => {
+  const normalizedOpaque = colorFromHexInput(opaqueColor);
+  const normalizedSource = normalizeHexColor(sourceColor);
+  if (!normalizedOpaque || !normalizedSource || normalizedSource.length !== 9) return normalizedOpaque ?? opaqueColor;
+  return `${normalizedOpaque}${normalizedSource.slice(-2)}`;
+};
+
+/** Returns the picker-visible 0–100 opacity for any accepted CSS hex form. */
+export const opacityPercentageForColor = (color: string): number => {
+  const normalized = normalizeHexColor(color);
+  if (!normalized || normalized.length !== 9) return 100;
+  return Math.round(Number.parseInt(normalized.slice(-2), 16) / 255 * 100);
+};
+
+/** Applies the picker’s integer opacity without needlessly serializing opaque colours with `ff`. */
+export const colorWithOpacity = (opaqueColor: string, opacity: number): string => {
+  const normalized = colorFromHexInput(opaqueColor);
+  if (!normalized) return opaqueColor;
+  const bounded = Math.round(Math.min(100, Math.max(0, opacity)));
+  if (bounded === 100) return normalized;
+  return `${normalized}${Math.round(bounded / 100 * 255).toString(16).padStart(2, "0")}`;
+};
+
+export const hexValueForColor = (color: string): string => normalizeHexColor(color)?.slice(1, 7).toUpperCase() ?? "000000";
 
 export const colorPickerPosition = (color: string): HsvColor => {
-  const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : "000000";
+  const normalized = normalizeHexColor(color)?.slice(1, 7) ?? "000000";
   const red = Number.parseInt(normalized.slice(0, 2), 16) / 255;
   const green = Number.parseInt(normalized.slice(2, 4), 16) / 255;
   const blue = Number.parseInt(normalized.slice(4, 6), 16) / 255;

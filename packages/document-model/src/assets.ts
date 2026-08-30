@@ -4,7 +4,10 @@ export const emptyAssetManifest = (): AssetManifest => ({ images: [], videos: []
 
 export const referencedAssetVersionIds = (document: ProjectDocument): string[] => [...new Set(
   document.pages.flatMap((page) => [
-    ...page.widgets.flatMap((widget) => widget.type === "picture" ? [widget.content.assetVersionId] : []),
+    ...page.widgets.flatMap((widget) => [
+      ...(widget.type === "picture" ? [widget.content.assetVersionId] : []),
+      ...(widget.cursor ? [widget.cursor.assetVersionId] : [])
+    ]),
     ...(page.background.type === "image" || page.background.type === "video"
       ? [page.background.assetVersionId]
       : page.background.type === "slideshow" ? page.background.assetVersionIds : [])
